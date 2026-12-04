@@ -230,16 +230,16 @@ input.credential
 
 Examples: `newapi-balance`, `gpt2image-balance`
 
-### Pattern D: Pre-computation before login
+### Pattern D: Pre-computation before the request
 
 ```
 input.credential
     → script.js.input (e.g. md5 hash password)
-    → fetch.http (POST login)
+    → fetch.http (login, or a login-free query API that takes the hash)
     → ...
 ```
 
-Examples: `udealproxy-balance`
+Examples: `udealproxy-balance` (md5 password → login-free open balance API)
 
 ## Common regex snippets
 

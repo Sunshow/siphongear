@@ -2,6 +2,7 @@ package templates_test
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -166,6 +167,79 @@ func TestRixAPIAccesstokenTemplate_Balance(t *testing.T) {
 
 // Guard the template JSON shape stays serializable and the new normalization
 // step is present in both new-api token templates.
+// newUDealOpenBalanceServer fakes the login-free open balance API. It checks
+// the query credentials the way the real endpoint does: numeric userId plus the
+// hex md5 of the account password.
+func newUDealOpenBalanceServer(t *testing.T, body string) (*httptest.Server, *int) {
+	t.Helper()
+	hits := 0
+	wantHash := fmt.Sprintf("%x", md5.Sum([]byte("s3cret")))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if got := r.URL.Path; got != "/udeal-service-customer/customer_wallet/get_open_balance" {
+			t.Errorf("path = %q, want /udeal-service-customer/customer_wallet/get_open_balance", got)
+		}
+		q := r.URL.Query()
+		if got := q.Get("userId"); got != "42" {
+			t.Errorf("userId = %q, want 42", got)
+		}
+		if got := q.Get("password"); got != wantHash {
+			t.Errorf("password = %q, want md5(s3cret)=%q", got, wantHash)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func TestUDealProxyTemplate_OpenBalanceQuery(t *testing.T) {
+	srv, hits := newUDealOpenBalanceServer(t, `{"code":0,"msg":"","data":{"netflowBalance":1500000000,"ipBalance":2,"walletBalance":3.5,"walletRecharge":10,"walletPay":6.5}}`)
+	def := buildDefinition(t, "udealproxy-balance", srv.URL, 9)
+
+	indicators, err := runPipeline(t, def, staticResolver{9: {"userId": "42", "password": "s3cret"}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := indicators["balance_gb"]; got != 1.5 {
+		t.Fatalf("balance_gb = %v (%T), want 1.5", got, got)
+	}
+	if got := indicators["wallet"]; got != 3.5 {
+		t.Fatalf("wallet = %v, want 3.5", got)
+	}
+	if got := indicators["ip_balance"]; got != 2.0 {
+		t.Fatalf("ip_balance = %v, want 2", got)
+	}
+	if *hits != 1 {
+		t.Fatalf("open balance API called %d times, want 1", *hits)
+	}
+}
+
+func TestUDealProxyTemplate_RejectsNonZeroCode(t *testing.T) {
+	srv, _ := newUDealOpenBalanceServer(t, `{"code":1001,"msg":"password error","data":null}`)
+	def := buildDefinition(t, "udealproxy-balance", srv.URL, 10)
+
+	_, err := runPipeline(t, def, staticResolver{10: {"userId": "42", "password": "s3cret"}})
+	if err == nil {
+		t.Fatal("expected error for non-zero API code")
+	}
+	if !strings.Contains(err.Error(), "code=1001") {
+		t.Fatalf("error should mention the API code, got: %v", err)
+	}
+}
+
+func TestUDealProxyTemplate_MissingUserIdFailsClearly(t *testing.T) {
+	def := buildDefinition(t, "udealproxy-balance", "https://www.udealproxy.com", 11)
+
+	_, err := runPipeline(t, def, staticResolver{11: {"password": "s3cret"}})
+	if err == nil {
+		t.Fatal("expected error for credential without userId")
+	}
+	if !strings.Contains(err.Error(), "userId") {
+		t.Fatalf("error should mention userId, got: %v", err)
+	}
+}
+
 func TestNewAPITemplates_HaveTokenNormalization(t *testing.T) {
 	for _, name := range []string{"newapi-balance-accesstoken", "rixapi-balance-accesstoken"} {
 		tpl, ok := templates.Get(name)

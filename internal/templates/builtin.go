@@ -47,18 +47,6 @@ if (status === 200) {
 }
 return { vars: { session_ok: ok } };`
 
-// udealproxySessionProbeScript flips vars.session_ok when the persisted token
-// was rejected by the balance endpoint.
-const udealproxySessionProbeScript = `var status = Number(payload.vars.balance_status || 0);
-var ok = false;
-if (status === 200) {
-  try {
-    var body = JSON.parse(String(payload.body || ""));
-    ok = !!body && body.data !== undefined && body.data !== null;
-  } catch (e) { ok = false; }
-}
-return { vars: { session_ok: ok } };`
-
 // gpt2imageSessionProbeScript detects an expired better-auth session: the
 // dashboard request "succeeds" but renders the sign-in page instead.
 const gpt2imageSessionProbeScript = `var status = Number(payload.vars.dashboard_status || 0);
@@ -464,19 +452,21 @@ return { vars: {
 
 	Register(Template{
 		Name:            "udealproxy-balance",
-		Description:     "UDealProxy 海外住宅代理：复用持久化 token 会话优先免登录，会话失效才邮箱+密码 (md5) 重登 -> /customer_wallet/get_balance 取住宅 GB 余额（十进制 GB）",
+		Description:     "UDealProxy 海外住宅代理：开放余额查询接口（userId + md5(账户密码)，免登录）-> /udeal-service-customer/customer_wallet/get_open_balance 取流量余额（字节 -> 十进制 GB）、钱包余额与 IP 余额",
 		NeedsCredential: true,
 		CredentialHint: &TemplateCredentialHint{
 			Type: "password",
 			Fields: []TemplateCredentialField{
-				{Name: "email", Label: "Email", Type: "text", Required: true, Placeholder: "user@example.com"},
+				{Name: "userId", Label: "User ID", Type: "text", Required: true, Placeholder: "账户ID，用户中心 -> 账户管理 查看"},
 				{Name: "password", Label: "Password", Type: "password", Required: true},
 			},
 		},
 		ScheduleType: "interval",
 		ScheduleSpec: "30m",
 		Timeout:      30,
-		Variables:    []TemplateVariable{},
+		Variables: []TemplateVariable{
+			{Name: "base_url", Label: "Base URL", Default: "https://www.udealproxy.com", Placeholder: "https://www.udealproxy.com", Required: true},
+		},
 		Pipeline: pipeline.Definition{
 			Steps: []pipeline.StepConfig{
 				{Kind: "input.credential", Name: "load credential",
@@ -484,81 +474,53 @@ return { vars: {
 						"credential_id": 0,
 						"var_name":      "cred",
 					}},
-				{Kind: "session.load", Name: "restore session",
+				{Kind: "script.js.input", Name: "hash credential",
 					Config: map[string]any{
-						"require_vars": []any{"token"},
-					}},
-				{Kind: "fetch.http", Name: "fetch balance (saved session)", When: "vars.session_ok", OnError: "continue",
-					Config: map[string]any{
-						"method": "GET",
-						"url":    "https://www.udealproxy.com/api/star-service-customer/customer_wallet/get_balance",
-						"headers": map[string]any{
-							"X-MCSHONG-AUTH-TOKEN": "{{.vars.token}}",
-							"language":             "en",
-						},
-						"timeout":        15,
-						"save_status_as": "balance_status",
-					}},
-				{Kind: "script.js.transform", Name: "evaluate saved session",
-					Config: map[string]any{
-						"source":     udealproxySessionProbeScript,
+						"source": `var c = payload.vars.cred || {};
+function pick(k) {
+  var v = c[k];
+  if (v === undefined || v === null) return "";
+  return String(v).trim();
+}
+var userId = pick("userId") || pick("user_id") || pick("username");
+if (!userId) throw new Error("credential has no userId - copy the account ID from 用户中心 -> 账户管理");
+if (!/^[0-9]+$/.test(userId)) throw new Error("credential userId must be numeric, got " + userId);
+var password = pick("password");
+if (!password) throw new Error("credential has no password - store the UDealProxy account password");
+return { vars: { udeal_user_id: userId, password_hash: crypto.md5(password) } };`,
 						"timeout_ms": 2000,
 					}},
-				{Kind: "script.js.input", Name: "md5 password", When: "!vars.session_ok",
-					Config: map[string]any{
-						"source":     `return { vars: { password_hash: crypto.md5(payload.vars.cred.password) } };`,
-						"timeout_ms": 2000,
-					}},
-				{Kind: "fetch.http", Name: "login", When: "!vars.session_ok",
-					Config: map[string]any{
-						"method": "POST",
-						"url":    "https://www.udealproxy.com/api/star-base-auth-server/customer_auth/login",
-						"headers": map[string]any{
-							"Content-Type": "application/json",
-							"language":     "en",
-						},
-						"body":    `{"account":"{{.vars.cred.email}}","password":"{{.vars.password_hash}}"}`,
-						"timeout": 15,
-					}},
-				{Kind: "parse.json", Name: "parse login", When: "!vars.session_ok"},
-				{Kind: "extract.jsonpath", Name: "extract token", When: "!vars.session_ok",
-					Config: map[string]any{
-						"mappings": []any{
-							map[string]any{"name": "token", "path": "$.data.token", "type": "string"},
-						},
-					}},
-				{Kind: "session.save", Name: "remember session", When: "!vars.session_ok",
-					Config: map[string]any{
-						"vars":  []any{"token"},
-						"login": true,
-					}},
-				{Kind: "fetch.http", Name: "fetch balance", When: "!vars.session_ok",
+				{Kind: "fetch.http", Name: "query open balance",
 					Config: map[string]any{
 						"method": "GET",
-						"url":    "https://www.udealproxy.com/api/star-service-customer/customer_wallet/get_balance",
-						"headers": map[string]any{
-							"X-MCSHONG-AUTH-TOKEN": "{{.vars.token}}",
-							"language":             "en",
+						"url":    "{{BASE_URL}}/udeal-service-customer/customer_wallet/get_open_balance",
+						"query": map[string]any{
+							"userId":   "{{.vars.udeal_user_id}}",
+							"password": "{{.vars.password_hash}}",
 						},
 						"timeout": 15,
 					}},
 				{Kind: "parse.json", Name: "parse balance"},
+				{Kind: "script.js.transform", Name: "check api code",
+					Config: map[string]any{
+						"source": `var obj = payload.object || {};
+var code = Number(obj.code);
+if (code !== 0) throw new Error("udeal open balance failed: code=" + obj.code + " msg=" + (obj.msg || ""));
+if (!obj.data || typeof obj.data !== "object") throw new Error("udeal open balance missing data");`,
+						"timeout_ms": 2000,
+					}},
 				{Kind: "extract.jsonpath", Name: "extract fields",
 					Config: map[string]any{
 						"mappings": []any{
 							map[string]any{"name": "netflow_bytes", "path": "$.data.netflowBalance", "type": "number"},
-							map[string]any{"name": "plus_bytes", "path": "$.data.plusNetflowBalance", "type": "number"},
-							map[string]any{"name": "transfer_bytes", "path": "$.data.transferNetflowRemain", "type": "number"},
-							map[string]any{"name": "wallet", "path": "$.data.walletBalance", "type": "number"},
 							map[string]any{"name": "ip_balance", "path": "$.data.ipBalance", "type": "number"},
+							map[string]any{"name": "wallet", "path": "$.data.walletBalance", "type": "number"},
 						},
 					}},
 				{Kind: "script.js.extract", Name: "bytes -> GB",
 					Config: map[string]any{
 						"source": `var n = Number(payload.vars.netflow_bytes) || 0;
-var p = Number(payload.vars.plus_bytes) || 0;
-var t = Number(payload.vars.transfer_bytes) || 0;
-return { vars: { balance_gb: (n + p + t) / 1e9 } };`,
+return { vars: { balance_gb: n / 1e9 } };`,
 						"timeout_ms": 2000,
 					}},
 			},

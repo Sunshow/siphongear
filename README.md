@@ -260,7 +260,7 @@ UI 表单字段从 `GET /api/v1/registry/steps` 元数据自动渲染（`StepEdi
 
 ### 推荐流水线
 
-密码登录站点的标准写法（内置模板 `sub2api-balance` / `newapi-balance` / `udealproxy-balance` / `gpt2image-balance` 都是这个模式）：
+密码登录站点的标准写法（内置模板 `sub2api-balance` / `newapi-balance` / `gpt2image-balance` 都是这个模式）：
 
 1. `input.credential` 取账号密码
 2. `session.load` 恢复已有会话 → `vars.session_ok`
@@ -373,10 +373,10 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" 'http://localhost:7080/api/v
 | `newapi-balance` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) cookie session 登录（会话复用） | Username + Password | interval 30m |
 | `newapi-balance-accesstoken` | NewAPI 访问令牌直取，免登录（新版本用 `nap_` 前缀 scoped token，需 `profile:read`；也可兼容填在 API Key 字段） | Access Token + User ID（旧版需要，可选） | interval 30m |
 | `rixapi-balance-accesstoken` | RixAPI / NewAPI 商业分支（同样兼容 `nap_` scoped token） | Access Token + User ID（旧版需要，可选） | interval 30m |
-| `udealproxy-balance` | UDealProxy 海外住宅代理：邮箱+密码（md5）登录，取住宅 GB 余额（会话复用） | Email + Password | interval 30m |
+| `udealproxy-balance` | UDealProxy 海外住宅代理：开放余额查询接口（userId + md5 密码，免登录），取流量余额（字节→GB）、钱包与 IP 余额 | User ID + Password | interval 30m |
 | `gpt2image-balance` | GPT2IMAGE 积分查询：邮箱+密码登录，从 Dashboard HTML 提取积分（会话复用） | Email + Password | interval 30m |
 
-其中四个密码登录模板（`sub2api-balance` / `newapi-balance` / `udealproxy-balance` / `gpt2image-balance`）已内置会话复用：首次登录后持久化 cookies / UA / 关键变量（gpt2image 只用到 cookie），后续调度运行先探测会话、可用时跳过登录（见上文「会话复用」一节）。
+其中三个密码登录模板（`sub2api-balance` / `newapi-balance` / `gpt2image-balance`）已内置会话复用：首次登录后持久化 cookies / UA / 关键变量（gpt2image 只用到 cookie），后续调度运行先探测会话、可用时跳过登录（见上文「会话复用」一节）。`udealproxy-balance` 已改为免登录的开放余额查询接口，不再需要会话复用。
 
 模板源码：`internal/templates/builtin.go`。运行时也能 `GET /api/v1/templates` 拿全量定义。
 

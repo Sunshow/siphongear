@@ -12,8 +12,9 @@ interface CredField { name: string; label: string; type: string; required: boole
 // JSON box so editing a credential never silently drops template fields.
 const CRED_FIELDS: Record<string, CredField[]> = {
   password: [
-    { name: 'email', label: 'Email', type: 'text', required: false, placeholder: 'user@example.com (sub2api / udealproxy)' },
+    { name: 'email', label: 'Email', type: 'text', required: false, placeholder: 'user@example.com (sub2api)' },
     { name: 'username', label: 'Username', type: 'text', required: false, placeholder: 'new-api 等模板使用；与 Email 二选一' },
+    { name: 'userId', label: 'User ID', type: 'text', required: false, placeholder: 'udealproxy 账户ID（用户中心 → 账户管理）' },
     { name: 'password', label: 'Password', type: 'password', required: true },
   ],
   token: [
@@ -94,8 +95,8 @@ function hasValue(payload: Record<string, any>, key: string): boolean {
 function validatePayload(type: string, payload: Record<string, any>): string | null {
   if (type === 'password') {
     if (!hasValue(payload, 'password')) return 'Password is required'
-    if (!hasValue(payload, 'email') && !hasValue(payload, 'username')) {
-      return 'Fill in either Email or Username (templates differ in which field they read)'
+    if (!hasValue(payload, 'email') && !hasValue(payload, 'username') && !hasValue(payload, 'userId')) {
+      return 'Fill in Email, Username, or User ID (templates differ in which field they read)'
     }
   }
   if (type === 'token') {

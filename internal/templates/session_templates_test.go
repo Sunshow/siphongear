@@ -301,10 +301,10 @@ func TestSub2APITemplate_ReusesTokenSession(t *testing.T) {
 }
 
 // TestLoginTemplatesUseSessionReuse guards the pipeline shape so a future edit
-// cannot silently regress the four password-login templates to logging in on
+// cannot silently regress the three password-login templates to logging in on
 // every scheduled run.
 func TestLoginTemplatesUseSessionReuse(t *testing.T) {
-	for _, name := range []string{"sub2api-balance", "newapi-balance", "udealproxy-balance", "gpt2image-balance"} {
+	for _, name := range []string{"sub2api-balance", "newapi-balance", "gpt2image-balance"} {
 		tpl, ok := templates.Get(name)
 		if !ok {
 			t.Fatalf("template %q missing", name)
