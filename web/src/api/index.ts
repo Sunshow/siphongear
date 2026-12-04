@@ -87,7 +87,9 @@ export const api = {
   },
 
   rules: {
-    list() { return http.get('/rules').then(r => r.data) },
+    list(indicatorId?: number) {
+      return http.get('/rules', { params: indicatorId ? { indicator_id: indicatorId } : {} }).then(r => r.data)
+    },
     get(id: number) { return http.get(`/rules/${id}`).then(r => r.data) },
     create(b: any) { return http.post('/rules', b).then(r => r.data) },
     update(id: number, b: any) { return http.put(`/rules/${id}`, b).then(r => r.data) },

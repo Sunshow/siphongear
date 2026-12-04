@@ -13,8 +13,9 @@ const (
 
 	ActionIndicatorColor = "indicator_color"
 
-	TargetAll  = "all"
-	TargetTags = "tags"
+	TargetAll       = "all"
+	TargetTags      = "tags"
+	TargetIndicator = "indicator"
 
 	SeverityWarning = "warning"
 )

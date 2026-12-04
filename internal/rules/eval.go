@@ -48,3 +48,30 @@ func TagsIntersect(rule []string, card []string) bool {
 	}
 	return false
 }
+
+// TargetSpec describes the target filter of a ThresholdRule.
+type TargetSpec struct {
+	TargetType        string
+	TargetTags        []string
+	TargetIndicatorID uint
+	ExcludeTags       []string
+}
+
+// MatchesSharedTarget reports whether an "all" or "tags" rule applies to a site
+// carrying siteTags. Exclusion always wins.
+func MatchesSharedTarget(spec TargetSpec, siteTags []string) bool {
+	switch spec.TargetType {
+	case TargetAll:
+		// matches all sites unless excluded below
+	case TargetTags:
+		if !TagsIntersect(spec.TargetTags, siteTags) {
+			return false
+		}
+	default:
+		return false
+	}
+	if len(spec.ExcludeTags) > 0 && TagsIntersect(spec.ExcludeTags, siteTags) {
+		return false
+	}
+	return true
+}

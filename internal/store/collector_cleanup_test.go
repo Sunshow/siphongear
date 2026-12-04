@@ -63,10 +63,45 @@ func TestDeleteCollectorDataRemovesOnlyOwnedRows(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&models.RuleNotificationState{RuleID: 1, IndicatorID: targetIndicator.ID}).Error; err != nil {
+	sharedRule := models.ThresholdRule{
+		Name:          "shared rule",
+		Enabled:       true,
+		IndicatorKey:  "target",
+		TargetType:    "all",
+		ConditionJSON: `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:    `[{"type":"indicator_color"}]`,
+	}
+	if err := db.Create(&sharedRule).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&models.RuleNotificationState{RuleID: 1, IndicatorID: keepIndicator.ID}).Error; err != nil {
+	if err := db.Create(&models.RuleNotificationState{RuleID: sharedRule.ID, IndicatorID: targetIndicator.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.RuleNotificationState{RuleID: sharedRule.ID, IndicatorID: keepIndicator.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	targetRule := models.ThresholdRule{
+		Name:              "target indicator rule",
+		Enabled:           true,
+		IndicatorKey:      targetIndicator.Key,
+		TargetType:        "indicator",
+		TargetIndicatorID: targetIndicator.ID,
+		ConditionJSON:     `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:        `[{"type":"indicator_color"}]`,
+	}
+	keepRule := models.ThresholdRule{
+		Name:              "keep indicator rule",
+		Enabled:           true,
+		IndicatorKey:      keepIndicator.Key,
+		TargetType:        "indicator",
+		TargetIndicatorID: keepIndicator.ID,
+		ConditionJSON:     `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:        `[{"type":"indicator_color"}]`,
+	}
+	if err := db.Create(&targetRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&keepRule).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,6 +114,7 @@ func TestDeleteCollectorDataRemovesOnlyOwnedRows(t *testing.T) {
 	assertCleanupCount(t, db, &models.DataPoint{}, "collector_id = ?", target.ID, 0)
 	assertCleanupCountUnscoped(t, db, &models.Indicator{}, "collector_id = ?", target.ID, 0)
 	assertCleanupCount(t, db, &models.RuleNotificationState{}, "indicator_id = ?", targetIndicator.ID, 0)
+	assertCleanupCount(t, db, &models.ThresholdRule{}, "id = ?", targetRule.ID, 0)
 
 	assertCleanupCount(t, db, &models.Run{}, "collector_id = ?", keep.ID, 1)
 	assertCleanupCount(t, db, &models.StepLog{}, "1 = ?", 1, 1)
@@ -86,6 +122,7 @@ func TestDeleteCollectorDataRemovesOnlyOwnedRows(t *testing.T) {
 	assertCleanupCount(t, db, &models.DataPoint{}, "collector_id = ?", keep.ID, 1)
 	assertCleanupCount(t, db, &models.Indicator{}, "collector_id = ?", keep.ID, 1)
 	assertCleanupCount(t, db, &models.RuleNotificationState{}, "indicator_id = ?", keepIndicator.ID, 1)
+	assertCleanupCount(t, db, &models.ThresholdRule{}, "id = ?", keepRule.ID, 1)
 }
 
 type blockingRunWaiter struct {
@@ -177,6 +214,68 @@ func TestPruneOrphansRemovesStepLogsInOnePass(t *testing.T) {
 
 	assertCleanupCount(t, db, &models.Run{}, "collector_id = ?", collector.ID, 0)
 	assertCleanupCount(t, db, &models.StepLog{}, "run_id = ?", run.ID, 0)
+}
+
+func TestPruneOrphansRemovesOrphanedIndicatorRules(t *testing.T) {
+	db := openCleanupTestDB(t)
+	deletedCol := models.Collector{Name: "deleted"}
+	keepCol := models.Collector{Name: "keep"}
+	if err := db.Create(&deletedCol).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&keepCol).Error; err != nil {
+		t.Fatal(err)
+	}
+	deletedInd := models.Indicator{CollectorID: deletedCol.ID, Key: "balance"}
+	keepInd := models.Indicator{CollectorID: keepCol.ID, Key: "balance"}
+	if err := db.Create(&deletedInd).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&keepInd).Error; err != nil {
+		t.Fatal(err)
+	}
+	orphanRule := models.ThresholdRule{
+		Name:              "orphan",
+		Enabled:           true,
+		IndicatorKey:      "balance",
+		TargetType:        "indicator",
+		TargetIndicatorID: deletedInd.ID,
+		ConditionJSON:     `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:        `[{"type":"indicator_color"}]`,
+	}
+	keepRule := models.ThresholdRule{
+		Name:              "keep",
+		Enabled:           true,
+		IndicatorKey:      "balance",
+		TargetType:        "indicator",
+		TargetIndicatorID: keepInd.ID,
+		ConditionJSON:     `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:        `[{"type":"indicator_color"}]`,
+	}
+	globalRule := models.ThresholdRule{
+		Name:          "global",
+		Enabled:       true,
+		IndicatorKey:  "balance",
+		TargetType:    "all",
+		ConditionJSON: `[{"type":"compare","op":"lt","value":10}]`,
+		ActionJSON:    `[{"type":"indicator_color"}]`,
+	}
+	for _, r := range []*models.ThresholdRule{&orphanRule, &keepRule, &globalRule} {
+		if err := db.Create(r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Delete(&deletedCol).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := PruneOrphans(db); err != nil {
+		t.Fatal(err)
+	}
+
+	assertCleanupCount(t, db, &models.ThresholdRule{}, "id = ?", orphanRule.ID, 0)
+	assertCleanupCount(t, db, &models.ThresholdRule{}, "id = ?", keepRule.ID, 1)
+	assertCleanupCount(t, db, &models.ThresholdRule{}, "id = ?", globalRule.ID, 1)
 }
 
 func openCleanupTestDB(t *testing.T) *gorm.DB {

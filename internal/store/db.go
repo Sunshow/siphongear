@@ -75,6 +75,12 @@ func PruneOrphans(db *gorm.DB) error {
 			SELECT id FROM collectors WHERE deleted_at IS NULL)`,
 		`DELETE FROM indicators WHERE collector_id NOT IN (
 			SELECT id FROM collectors WHERE deleted_at IS NULL)`,
+		`DELETE FROM threshold_rules WHERE target_type = 'indicator' AND (
+			target_indicator_id = 0 OR
+			target_indicator_id NOT IN (SELECT id FROM indicators WHERE deleted_at IS NULL) OR
+			target_indicator_id IN (
+				SELECT id FROM indicators WHERE collector_id NOT IN (
+					SELECT id FROM collectors WHERE deleted_at IS NULL)))`,
 		`DELETE FROM rule_notification_states WHERE rule_id NOT IN (
 			SELECT id FROM threshold_rules WHERE deleted_at IS NULL)`,
 		`DELETE FROM notification_logs WHERE channel_id NOT IN (

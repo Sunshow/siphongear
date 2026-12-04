@@ -21,7 +21,7 @@ A threshold rule that evaluates a condition over an Indicator to flag it on the 
 _Avoid_: Alert (an alert is the outcome of a Rule firing), threshold
 
 **Target**:
-The selection of which Sites a Rule applies to. Composed of an include side (`all` Sites, or only Sites whose tags intersect the Rule's include tags) and an exclude side (Sites carrying any Exclude Tag are dropped). Exclusion always wins and applies to every target type.
+The selection of which Sites or Indicator a Rule applies to. Shared targets have an include side (`all` Sites, or only Sites whose tags intersect the Rule's include tags) and an exclude side (Sites carrying any Exclude Tag are dropped; exclusion always wins). An `indicator` target binds directly to a single numeric Indicator; when an Indicator has any enabled `indicator`-targeted Rule, it overrides all shared (`all` / `tags`) Rules for that Indicator.
 _Avoid_: Scope, filter
 
 **Exclude Tags**:

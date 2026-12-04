@@ -130,22 +130,23 @@ type CollectorTemplate struct {
 }
 
 type ThresholdRule struct {
-	ID               uint           `gorm:"primaryKey" json:"id"`
-	Name             string         `gorm:"size:128;index" json:"name"`
-	Enabled          bool           `gorm:"index" json:"enabled"`
-	Priority         int            `gorm:"index" json:"priority"`
-	IndicatorKey     string         `gorm:"size:64;index" json:"indicator_key"`
-	TargetType       string         `gorm:"size:16" json:"target_type"`
-	TargetTags       string         `gorm:"size:255" json:"target_tags"`
-	ExcludeTags      string         `gorm:"size:255" json:"exclude_tags"`
-	ConditionJSON    string         `gorm:"type:text" json:"condition_json"`
-	ActionJSON       string         `gorm:"type:text" json:"action_json"`
-	NotifyChannelIDs string         `gorm:"size:255" json:"notify_channel_ids"`
-	NotifyTitleTpl   string         `gorm:"size:512" json:"notify_title_tpl"`
-	NotifyBodyTpl    string         `gorm:"type:text"  json:"notify_body_tpl"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
-	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
+	ID                uint           `gorm:"primaryKey" json:"id"`
+	Name              string         `gorm:"size:128;index" json:"name"`
+	Enabled           bool           `gorm:"index" json:"enabled"`
+	Priority          int            `gorm:"index" json:"priority"`
+	IndicatorKey      string         `gorm:"size:64;index" json:"indicator_key"`
+	TargetType        string         `gorm:"size:16" json:"target_type"`
+	TargetTags        string         `gorm:"size:255" json:"target_tags"`
+	TargetIndicatorID uint           `gorm:"index" json:"target_indicator_id"`
+	ExcludeTags       string         `gorm:"size:255" json:"exclude_tags"`
+	ConditionJSON     string         `gorm:"type:text" json:"condition_json"`
+	ActionJSON        string         `gorm:"type:text" json:"action_json"`
+	NotifyChannelIDs  string         `gorm:"size:255" json:"notify_channel_ids"`
+	NotifyTitleTpl    string         `gorm:"size:512" json:"notify_title_tpl"`
+	NotifyBodyTpl     string         `gorm:"type:text"  json:"notify_body_tpl"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type NotificationChannel struct {

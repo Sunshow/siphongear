@@ -512,14 +512,33 @@ func (s *Server) updateIndicator(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	if in.Key != row.Key {
+		_ = s.DB.Model(&models.ThresholdRule{}).
+			Where("target_type = ? AND target_indicator_id = ?", rules.TargetIndicator, row.ID).
+			Update("indicator_key", in.Key).Error
+	}
 	c.JSON(200, in)
 }
 
 func (s *Server) deleteIndicator(c *gin.Context) {
-	if err := s.DB.Delete(&models.Indicator{}, c.Param("id")).Error; err != nil {
+	id64, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id64 == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid indicator id"})
+		return
+	}
+	id := uint(id64)
+	if err := s.DB.Delete(&models.Indicator{}, id).Error; err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	var ruleIDs []uint
+	if err := s.DB.Model(&models.ThresholdRule{}).
+		Where("target_type = ? AND target_indicator_id = ?", rules.TargetIndicator, id).
+		Pluck("id", &ruleIDs).Error; err == nil && len(ruleIDs) > 0 {
+		_ = s.DB.Where("rule_id IN ?", ruleIDs).Delete(&models.RuleNotificationState{}).Error
+		_ = s.DB.Where("id IN ?", ruleIDs).Delete(&models.ThresholdRule{}).Error
+	}
+	_ = s.DB.Where("indicator_id = ?", id).Delete(&models.RuleNotificationState{}).Error
 	c.JSON(200, gin.H{"ok": true})
 }
 
@@ -645,18 +664,19 @@ func (s *Server) buildDashboardCards(filter dashboardFilter) ([]dashboardCard, e
 	}
 
 	type ruleEntry struct {
-		row           models.ThresholdRule
-		conditions    []rules.Condition
-		actions       []rules.Action
-		actionTags    []string
-		tagFilter     []string
-		excludeFilter []string
+		row        models.ThresholdRule
+		conditions []rules.Condition
+		actions    []rules.Action
+		actionTags []string
+		targetSpec rules.TargetSpec
 	}
-	var rulesByKey map[string][]ruleEntry
+	var sharedRulesByKey map[string][]ruleEntry
+	var indicatorRulesByID map[uint][]ruleEntry
 	{
 		var rs []models.ThresholdRule
 		_ = s.DB.Where("enabled = ?", true).Order("priority asc, id asc").Find(&rs).Error
-		rulesByKey = make(map[string][]ruleEntry, len(rs))
+		sharedRulesByKey = make(map[string][]ruleEntry, len(rs))
+		indicatorRulesByID = make(map[uint][]ruleEntry)
 		for _, r := range rs {
 			conds, err := rules.ParseConditions(r.ConditionJSON)
 			if err != nil {
@@ -670,14 +690,25 @@ func (s *Server) buildDashboardCards(filter dashboardFilter) ([]dashboardCard, e
 			for _, a := range acts {
 				actionTags = append(actionTags, a.Type)
 			}
-			rulesByKey[r.IndicatorKey] = append(rulesByKey[r.IndicatorKey], ruleEntry{
-				row:           r,
-				conditions:    conds,
-				actions:       acts,
-				actionTags:    actionTags,
-				tagFilter:     rules.ParseTargetTags(r.TargetTags),
-				excludeFilter: rules.ParseTargetTags(r.ExcludeTags),
-			})
+			entry := ruleEntry{
+				row:        r,
+				conditions: conds,
+				actions:    acts,
+				actionTags: actionTags,
+				targetSpec: rules.TargetSpec{
+					TargetType:        r.TargetType,
+					TargetTags:        rules.ParseTargetTags(r.TargetTags),
+					TargetIndicatorID: r.TargetIndicatorID,
+					ExcludeTags:       rules.ParseTargetTags(r.ExcludeTags),
+				},
+			}
+			if r.TargetType == rules.TargetIndicator {
+				if r.TargetIndicatorID != 0 {
+					indicatorRulesByID[r.TargetIndicatorID] = append(indicatorRulesByID[r.TargetIndicatorID], entry)
+				}
+				continue
+			}
+			sharedRulesByKey[r.IndicatorKey] = append(sharedRulesByKey[r.IndicatorKey], entry)
 		}
 	}
 
@@ -730,25 +761,36 @@ func (s *Server) buildDashboardCards(filter dashboardFilter) ([]dashboardCard, e
 			pt := prev.Ts
 			card.PrevTs = &pt
 		}
-		for _, re := range rulesByKey[ind.Key] {
-			if re.row.TargetType == rules.TargetTags {
-				if !rules.TagsIntersect(re.tagFilter, card.SiteTags) {
+		if indRules := indicatorRulesByID[ind.ID]; len(indRules) > 0 {
+			// Enabled indicator-specific rules override global/tag rules for this indicator.
+			for _, re := range indRules {
+				if !rules.Evaluate(re.conditions, card.ValueNum) {
 					continue
 				}
+				card.MatchedRule = &matchedRule{
+					ID:       re.row.ID,
+					Name:     re.row.Name,
+					Severity: rules.SeverityWarning,
+					Actions:  re.actionTags,
+				}
+				break
 			}
-			if len(re.excludeFilter) > 0 && rules.TagsIntersect(re.excludeFilter, card.SiteTags) {
-				continue
+		} else {
+			for _, re := range sharedRulesByKey[ind.Key] {
+				if !rules.MatchesSharedTarget(re.targetSpec, card.SiteTags) {
+					continue
+				}
+				if !rules.Evaluate(re.conditions, card.ValueNum) {
+					continue
+				}
+				card.MatchedRule = &matchedRule{
+					ID:       re.row.ID,
+					Name:     re.row.Name,
+					Severity: rules.SeverityWarning,
+					Actions:  re.actionTags,
+				}
+				break
 			}
-			if !rules.Evaluate(re.conditions, card.ValueNum) {
-				continue
-			}
-			card.MatchedRule = &matchedRule{
-				ID:       re.row.ID,
-				Name:     re.row.Name,
-				Severity: rules.SeverityWarning,
-				Actions:  re.actionTags,
-			}
-			break
 		}
 		cards = append(cards, card)
 	}

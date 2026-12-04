@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 
+	"github.com/sunshow/siphongear/internal/rules"
 	"github.com/sunshow/siphongear/internal/store/models"
 )
 
@@ -255,6 +256,21 @@ func deleteCollectorIndicators(ctx context.Context, db *gorm.DB, collectorID uin
 		}
 		if len(ids) == 0 {
 			return nil
+		}
+		var ruleIDs []uint
+		if err := db.WithContext(ctx).
+			Model(&models.ThresholdRule{}).
+			Where("target_type = ? AND target_indicator_id IN ?", rules.TargetIndicator, ids).
+			Pluck("id", &ruleIDs).Error; err != nil {
+			return err
+		}
+		if len(ruleIDs) > 0 {
+			if err := db.WithContext(ctx).Where("rule_id IN ?", ruleIDs).Delete(&models.RuleNotificationState{}).Error; err != nil {
+				return err
+			}
+			if err := db.WithContext(ctx).Where("id IN ?", ruleIDs).Delete(&models.ThresholdRule{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := db.WithContext(ctx).Where("indicator_id IN ?", ids).Delete(&models.RuleNotificationState{}).Error; err != nil {
 			return err

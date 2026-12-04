@@ -3,39 +3,29 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import QuickRuleDialog from '@/components/QuickRuleDialog.vue'
+import {
+  formatRuleCondition,
+  getCardRules,
+  isNumericCard,
+  type DashboardCard,
+  type NotifyChannelOption,
+  type RuleRow
+} from '@/utils/rules'
 
 const AUTO_KEY = 'dashboard.autoReload'
 const INT_KEY = 'dashboard.autoReloadInterval'
 const TAG_KEY = 'dashboard.tagFilter'
 const INTERVAL_OPTIONS = [10, 30, 60, 120, 300]
 
-interface Card {
-  collector_id: number
-  collector_name: string
-  site_id: number
-  site_name: string
-  site_base_url: string
-  indicator_id: number
-  key: string
-  name: string
-  type: string
-  unit: string
-  display: string
-  value_num: number | null
-  value_str: string | null
-  value_json: string | null
-  ts: string | null
-  prev_value_num: number | null
-  prev_value_str: string | null
-  prev_value_json: string | null
-  prev_ts: string | null
-  site_tags: string[] | null
-  matched_rule: { id: number; name: string; severity: string; actions: string[] } | null
-  last_status: string
-}
+type Card = DashboardCard
 
 const router = useRouter()
 const cards = ref<Card[]>([])
+const rulesList = ref<RuleRow[]>([])
+const channels = ref<NotifyChannelOption[]>([])
+const ruleDialogOpen = ref(false)
+const ruleDialogIndicatorId = ref<number | null>(null)
 const loading = ref(false)
 const refreshing = ref<Record<number, boolean>>({})
 const autoReload = ref(localStorage.getItem(AUTO_KEY) !== '0')
@@ -73,16 +63,27 @@ function startTimer() {
   if (!autoReload.value) return
   const sec = Math.max(5, Number(intervalSec.value) || 30)
   timer = window.setInterval(() => {
-    if (loading.value) return
+    if (loading.value || ruleDialogOpen.value) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     reload()
   }, sec * 1000)
 }
 
+async function loadChannels() {
+  try {
+    channels.value = await api.notify.channels.list()
+  } catch {}
+}
+
 async function reload() {
   loading.value = true
   try {
-    cards.value = await api.dashboard()
+    const [dashboardCards, allRules] = await Promise.all([
+      api.dashboard(),
+      api.rules.list().catch(() => rulesList.value)
+    ])
+    cards.value = dashboardCards
+    rulesList.value = allRules
   } finally {
     loading.value = false
   }
@@ -94,12 +95,22 @@ async function refreshAll() {
   try {
     const ids = Array.from(new Set(filteredCards.value.map(c => c.collector_id))).filter(Boolean)
     if (!ids.length) {
-      cards.value = await api.dashboard()
+      const [dashboardCards, allRules] = await Promise.all([
+        api.dashboard(),
+        api.rules.list().catch(() => rulesList.value)
+      ])
+      cards.value = dashboardCards
+      rulesList.value = allRules
       return
     }
     const results = await Promise.allSettled(ids.map(id => api.collectors.run(id, {})))
     const failed = results.filter(r => r.status === 'rejected').length
-    cards.value = await api.dashboard()
+    const [dashboardCards, allRules] = await Promise.all([
+      api.dashboard(),
+      api.rules.list().catch(() => rulesList.value)
+    ])
+    cards.value = dashboardCards
+    rulesList.value = allRules
     if (failed) {
       ElMessage.warning(`${ids.length - failed}/${ids.length} collectors refreshed; ${failed} failed`)
     } else {
@@ -214,6 +225,100 @@ function gotoEdit(card: Card) {
   router.push({ name: 'collector-edit', params: { id: card.collector_id } })
 }
 
+interface RuleBadge {
+  mode: 'dedicated-alert' | 'dedicated-ok' | 'dedicated-paused' | 'inherited-alert' | 'inherited-ok' | 'none'
+  label: string
+  filled: boolean
+  tooltip: string
+}
+
+const activeRuleCard = computed<Card | null>(() => {
+  if (ruleDialogIndicatorId.value === null) return null
+  return cards.value.find(c => c.indicator_id === ruleDialogIndicatorId.value) || null
+})
+
+function openQuickRule(card: Card, ev?: Event) {
+  ;(ev?.currentTarget as HTMLElement | null)?.blur?.()
+  ruleDialogIndicatorId.value = card.indicator_id
+  ruleDialogOpen.value = true
+  loadChannels()
+}
+
+function cardRuleBadge(c: Card): RuleBadge {
+  const info = getCardRules(c, rulesList.value)
+  const matchedId = c.matched_rule?.id
+  const notifyNote = (r: RuleRow) => {
+    const n = r.notify_channel_ids_arr?.length || 0
+    return n ? ` · ${n} notify channel(s)` : ''
+  }
+
+  if (info.enabledDedicated.length > 0) {
+    const primary =
+      info.enabledDedicated.find(r => r.id === matchedId) ||
+      info.enabledDedicated[0]
+    const cond = formatRuleCondition(primary)
+    const extra = info.enabledDedicated.length > 1 ? ` +${info.enabledDedicated.length - 1}` : ''
+    const isAlert = !!matchedId && info.enabledDedicated.some(r => r.id === matchedId)
+    const hasNotify = (primary.notify_channel_ids_arr?.length || 0) > 0
+    if (isAlert) {
+      return {
+        mode: 'dedicated-alert',
+        label: `${cond}${extra}`,
+        filled: true,
+        tooltip: `Alerting · ${primary.name} (${cond})${notifyNote(primary)} · Click to edit`
+      }
+    }
+    return {
+      mode: 'dedicated-ok',
+      label: `${cond}${extra}`,
+      filled: hasNotify,
+      tooltip: `Card rule · ${primary.name} (${cond})${notifyNote(primary)} · Click to edit`
+    }
+  }
+
+  if (info.inherited.length > 0) {
+    const primary =
+      info.inherited.find(r => r.id === matchedId) ||
+      info.inherited[0]
+    const cond = formatRuleCondition(primary)
+    const extra = info.inherited.length > 1 ? ` +${info.inherited.length - 1}` : ''
+    const isAlert = !!matchedId && info.inherited.some(r => r.id === matchedId)
+    const pausedHint = info.dedicated.length > 0 ? ' (card rule paused)' : ''
+    if (isAlert) {
+      return {
+        mode: 'inherited-alert',
+        label: `${cond}${extra}`,
+        filled: true,
+        tooltip: `Alerting via global/tag rule · ${primary.name} (${cond})${pausedHint} · Click to set custom rule`
+      }
+    }
+    return {
+      mode: 'inherited-ok',
+      label: `${cond}${extra}`,
+      filled: false,
+      tooltip: `Inherited · ${primary.name} (${cond})${pausedHint} · Click to override for this card`
+    }
+  }
+
+  if (info.dedicated.length > 0) {
+    const primary = info.dedicated[0]
+    const cond = formatRuleCondition(primary)
+    return {
+      mode: 'dedicated-paused',
+      label: `${cond} · off`,
+      filled: false,
+      tooltip: `Card rule paused · ${primary.name} (${cond}) · Click to edit`
+    }
+  }
+
+  return {
+    mode: 'none',
+    label: '',
+    filled: false,
+    tooltip: `Set alert rule for ${c.name || c.key}`
+  }
+}
+
 const allTags = computed<string[]>(() => {
   const set = new Set<string>()
   for (const c of cards.value) {
@@ -271,7 +376,7 @@ const totalSiteCount = computed(() => {
 const filterActive = computed(() => selectedTags.value.size > 0)
 
 onMounted(async () => {
-  await reload()
+  await Promise.all([reload(), loadChannels()])
   pruneSelectedTags()
   startTimer()
 })
@@ -401,10 +506,32 @@ onBeforeUnmount(stopTimer)
           <div class="metrics">
             <div v-for="c in group.cards" :key="c.indicator_id" class="metric">
               <div class="metric-head">
-                <span class="metric-name">{{ c.name }}</span>
-                <el-tag size="small" :type="statusType(c.last_status)" effect="plain">
-                  {{ c.last_status || '—' }}
-                </el-tag>
+                <span class="metric-name" :title="c.name">{{ c.name }}</span>
+                <div class="metric-head-right">
+                  <el-tooltip
+                    v-if="isNumericCard(c)"
+                    :content="cardRuleBadge(c).tooltip"
+                    :disabled="ruleDialogOpen"
+                    placement="top"
+                  >
+                    <button
+                      type="button"
+                      class="rule-pill"
+                      :class="`is-${cardRuleBadge(c).mode}`"
+                      :aria-label="cardRuleBadge(c).tooltip"
+                      @click.stop="openQuickRule(c, $event)"
+                    >
+                      <el-icon class="rule-pill-ico">
+                        <BellFilled v-if="cardRuleBadge(c).filled" />
+                        <Bell v-else />
+                      </el-icon>
+                      <span v-if="cardRuleBadge(c).label" class="rule-pill-text">{{ cardRuleBadge(c).label }}</span>
+                    </button>
+                  </el-tooltip>
+                  <el-tag size="small" :type="statusType(c.last_status)" effect="plain">
+                    {{ c.last_status || '—' }}
+                  </el-tag>
+                </div>
               </div>
 
               <div class="metric-value">
@@ -452,6 +579,14 @@ onBeforeUnmount(stopTimer)
         </div>
       </el-col>
     </el-row>
+
+    <QuickRuleDialog
+      v-model="ruleDialogOpen"
+      :card="activeRuleCard"
+      :all-rules="rulesList"
+      :channels="channels"
+      @saved="reload"
+    />
   </div>
 </template>
 
@@ -592,6 +727,90 @@ onBeforeUnmount(stopTimer)
   font-size: 13px;
   color: var(--sg-text-secondary);
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.metric-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rule-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sg-text-secondary);
+  transition: all .15s;
+  line-height: 1;
+  white-space: nowrap;
+}
+.rule-pill-ico {
+  font-size: 12px;
+}
+.rule-pill.is-none {
+  padding: 0 5px;
+  color: var(--sg-text-muted);
+}
+.rule-pill.is-none:hover {
+  color: var(--ep-color-primary);
+  background: var(--sg-aside-hover-bg);
+  border-color: var(--sg-border);
+}
+.rule-pill.is-dedicated-ok {
+  color: var(--ep-color-primary);
+  background: var(--ep-color-primary-light-9);
+  border-color: var(--ep-color-primary-light-7);
+}
+.rule-pill.is-dedicated-ok:hover {
+  background: var(--ep-color-primary-light-8);
+  border-color: var(--ep-color-primary-light-5);
+}
+.rule-pill.is-dedicated-alert {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+  border-color: var(--el-color-danger-light-5);
+  font-weight: 600;
+}
+.rule-pill.is-dedicated-alert:hover {
+  background: var(--el-color-danger-light-8);
+}
+.rule-pill.is-dedicated-paused {
+  color: var(--sg-text-muted);
+  border: 1px dashed var(--sg-border);
+}
+.rule-pill.is-dedicated-paused:hover {
+  color: var(--sg-text-primary);
+  border-color: var(--sg-text-secondary);
+}
+.rule-pill.is-inherited-ok {
+  color: var(--sg-text-secondary);
+  border: 1px dashed var(--sg-border);
+}
+.rule-pill.is-inherited-ok:hover {
+  color: var(--ep-color-primary);
+  border-color: var(--ep-color-primary-light-5);
+  background: var(--ep-color-primary-light-9);
+}
+.rule-pill.is-inherited-alert {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+  border: 1px dashed var(--el-color-danger-light-3);
+  font-weight: 600;
+}
+.rule-pill.is-inherited-alert:hover {
+  background: var(--el-color-danger-light-8);
 }
 
 .metric-value {

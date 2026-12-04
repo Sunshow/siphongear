@@ -6,6 +6,7 @@ export interface RTColumn {
   key: string
   label: string
   width?: string | number
+  minWidth?: string | number
   slot?: string
   hideOnMobile?: boolean
   primary?: boolean
@@ -59,6 +60,7 @@ function getCell(row: any, col: RTColumn) {
         :prop="col.slot ? undefined : col.key"
         :label="col.label"
         :width="col.width"
+        :min-width="col.minWidth"
       >
         <template v-if="col.slot" #default="{ row }">
           <slot :name="col.slot" :row="row" />

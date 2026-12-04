@@ -132,7 +132,7 @@ cd web && npm install && npm run dev
 - 所有指标按 Site 分组成卡片，显示 **当前值 / 上次值 / 变化（带正负号）/ 上次更新时间**
 - 顶部 tag 多选过滤；自动刷新可开关、间隔可调
 - **Refresh All** 会并发触发当前过滤范围内所有 collector 的真实运行
-- 命中告警规则时卡片显示 warning 颜色
+- 命中告警规则时卡片显示 warning 颜色；每个数值指标右上角展示当前生效的阈值标签（如 `< 20`）或快捷铃铛按钮，点击即可在 Dashboard 上直接为该卡片创建、修改、停用或删除专属告警规则（启用专属规则后会优先覆盖该卡片上的全局 / 标签规则）
 
 ### Collectors（采集任务）
 
@@ -165,7 +165,7 @@ cd web && npm install && npm run dev
 ### Rules（阈值告警）
 
 - 条件：`compare`（`<` / `≤` / `>` / `≥` / `=` / `≠`）+ 阈值
-- 目标：`all`（所有指标） 或 `tags`（按 Site tag 限定）
+- 目标：`all`（所有站点）、`tags`（按 Site tag 限定，支持 `exclude_tags` 排除）或 `indicator`（单个具体指标；启用时优先覆盖该指标上的全局 / 标签规则，可在 Dashboard 卡片上快捷配置）
 - 动作：`indicator_color`（仪表盘卡片高亮）
 - 同一指标命中多条规则时按 Priority 选最高优先级
 - **Notify**：可勾选一个或多个通知实例，仅在 OK→alert 与 alert→OK 翻转时推送（按规则 + 指标维度记状态，避免刷屏）

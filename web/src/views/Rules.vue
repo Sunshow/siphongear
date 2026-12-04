@@ -1,48 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import ResponsiveTable, { type RTColumn } from '@/components/ResponsiveTable.vue'
+import {
+  OP_OPTIONS,
+  formatRuleCondition,
+  isNumericCard,
+  type CompareOp,
+  type DashboardCard,
+  type NotifyChannelOption,
+  type RuleAction,
+  type RuleRow,
+  type RuleTargetIndicator
+} from '@/utils/rules'
 
-interface Condition {
-  type: 'compare'
-  op: 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'ne'
-  value: number
-}
-
-interface Action {
-  type: 'indicator_color'
-}
-
-interface RuleRow {
+interface IndicatorOption {
   id: number
+  key: string
   name: string
-  enabled: boolean
-  priority: number
-  indicator_key: string
-  target_type: 'all' | 'tags'
-  target_tags: string
-  target_tags_arr: string[]
-  exclude_tags: string
-  exclude_tags_arr: string[]
-  conditions: Condition[]
-  actions: Action[]
-  notify_channel_ids: string
-  notify_channel_ids_arr: number[]
-  notify_title_tpl: string
-  notify_body_tpl: string
-  created_at?: string
-  updated_at?: string
+  unit: string
+  collector_name: string
+  site_name: string
+  label: string
 }
-
-const OP_OPTIONS: { value: Condition['op']; label: string }[] = [
-  { value: 'lt', label: '<' },
-  { value: 'lte', label: '≤' },
-  { value: 'gt', label: '>' },
-  { value: 'gte', label: '≥' },
-  { value: 'eq', label: '=' },
-  { value: 'ne', label: '≠' }
-]
 
 const ACTION_OPTIONS = [
   { value: 'indicator_color', label: 'Indicator color (warning)' }
@@ -51,8 +32,10 @@ const ACTION_OPTIONS = [
 const rows = ref<RuleRow[]>([])
 const dialog = ref(false)
 const indicatorKeys = ref<string[]>([])
+const indicatorOptions = ref<IndicatorOption[]>([])
+const editingTargetIndicator = ref<RuleTargetIndicator | null>(null)
 const allSiteTags = ref<string[]>([])
-const channels = ref<{ id: number; name: string; type: string; enabled: boolean }[]>([])
+const channels = ref<NotifyChannelOption[]>([])
 const tagInput = ref('')
 const tagInputVisible = ref(false)
 const tagInputRef = ref<any>(null)
@@ -66,12 +49,13 @@ const form = reactive({
   enabled: true,
   priority: 100,
   indicator_key: '',
-  target_type: 'all' as 'all' | 'tags',
+  target_type: 'all' as 'all' | 'tags' | 'indicator',
   target_tags: [] as string[],
+  target_indicator_id: undefined as number | undefined,
   exclude_tags: [] as string[],
-  cond_op: 'lt' as Condition['op'],
+  cond_op: 'lt' as CompareOp,
   cond_value: 0,
-  action_type: 'indicator_color' as Action['type'],
+  action_type: 'indicator_color' as RuleAction['type'],
   notify_channel_ids: [] as number[],
   notify_title_tpl: '',
   notify_body_tpl: ''
@@ -83,27 +67,51 @@ const previewResult = ref<{ title: string; body: string; severity: string; title
 const previewSeverity = ref<'alert' | 'recovery'>('alert')
 
 const columns: RTColumn[] = [
-  { key: 'id', label: 'ID', width: 80, hideOnMobile: true },
-  { key: 'name', label: 'Name', primary: true, slot: 'name' },
-  { key: 'indicator_key', label: 'Indicator', width: 160 },
-  { key: 'condition', label: 'Condition', width: 160, slot: 'condition' },
-  { key: 'action', label: 'Action', width: 200, slot: 'action' },
-  { key: 'notify', label: 'Notify', width: 200, slot: 'notify' },
-  { key: 'target', label: 'Target', width: 200, slot: 'target' },
-  { key: 'priority', label: 'Prio', width: 80 },
-  { key: 'enabled', label: 'On', width: 80, slot: 'enabled' },
-  { key: 'actions', label: 'Actions', slot: 'actions', width: 160 }
+  { key: 'id', label: 'ID', width: 60, hideOnMobile: true },
+  { key: 'name', label: 'Name', primary: true, minWidth: 160, slot: 'name' },
+  { key: 'indicator_key', label: 'Indicator', width: 110 },
+  { key: 'condition', label: 'Condition', width: 100, slot: 'condition' },
+  { key: 'action', label: 'Action', width: 150, slot: 'action' },
+  { key: 'notify', label: 'Notify', width: 130, slot: 'notify' },
+  { key: 'target', label: 'Target', minWidth: 170, slot: 'target' },
+  { key: 'priority', label: 'Prio', width: 64 },
+  { key: 'enabled', label: 'On', width: 68, slot: 'enabled' },
+  { key: 'actions', label: 'Actions', slot: 'actions', width: 120 }
 ]
 
-function opLabel(op: string): string {
-  const o = OP_OPTIONS.find(x => x.value === op)
-  return o ? o.label : op
+function formatIndicatorOptionLabel(item: {
+  site_name?: string
+  collector_name?: string
+  name?: string
+  key: string
+  unit?: string
+}): string {
+  const site = item.site_name || ''
+  const ind = item.name || item.key
+  const unit = item.unit ? ` (${item.unit})` : ''
+  const col = item.collector_name && item.collector_name !== site ? ` · ${item.collector_name}` : ''
+  return `${site ? `${site} · ` : ''}${ind}${unit} [${item.key}]${col}`
 }
 
+const selectableIndicators = computed<IndicatorOption[]>(() => {
+  const list = [...indicatorOptions.value]
+  const cur = editingTargetIndicator.value
+  if (cur && !list.some(x => x.id === cur.id)) {
+    list.unshift({
+      id: cur.id,
+      key: cur.key,
+      name: cur.name,
+      unit: cur.unit,
+      collector_name: cur.collector_name,
+      site_name: cur.site_name,
+      label: formatIndicatorOptionLabel(cur)
+    })
+  }
+  return list
+})
+
 function conditionSummary(r: RuleRow): string {
-  const c = r.conditions?.[0]
-  if (!c) return '—'
-  return `${opLabel(c.op)} ${c.value}`
+  return formatRuleCondition(r)
 }
 
 function actionSummary(r: RuleRow): string {
@@ -113,17 +121,18 @@ function actionSummary(r: RuleRow): string {
   return o ? o.label : a.type
 }
 
-function targetSummary(r: RuleRow): string {
-  const ex = r.exclude_tags_arr || []
-  let base: string
-  if (r.target_type === 'all') {
-    base = 'All sites'
-  } else {
-    const tags = r.target_tags_arr || []
-    base = tags.length ? `Tags: ${tags.join(', ')}` : 'Tags: (none)'
-  }
-  if (ex.length) base += ` · excl: ${ex.join(', ')}`
-  return base
+function indicatorTargetLabel(r: RuleRow): string {
+  const ti = r.target_indicator
+  if (!ti) return `Indicator #${r.target_indicator_id}`
+  const site = ti.site_name || (ti.site_id ? `Site #${ti.site_id}` : '')
+  const ind = ti.name || ti.key
+  return site ? `${site} · ${ind}` : ind
+}
+
+function indicatorTargetTitle(r: RuleRow): string {
+  const ti = r.target_indicator
+  if (!ti) return `Indicator #${r.target_indicator_id}`
+  return formatIndicatorOptionLabel(ti)
 }
 
 const channelMap = computed(() => {
@@ -132,22 +141,31 @@ const channelMap = computed(() => {
   return m
 })
 
-function notifySummary(r: RuleRow): string {
-  const ids = r.notify_channel_ids_arr || []
-  if (!ids.length) return '—'
-  return ids.map(id => channelMap.value[id]?.name || `#${id}`).join(', ')
-}
-
 async function reload() {
   rows.value = await api.rules.list()
 }
 
 async function loadHints() {
   try {
-    const cards: any[] = await api.dashboard()
+    const cards: DashboardCard[] = await api.dashboard()
     const keys = new Set<string>()
-    for (const c of cards) if (c.key) keys.add(c.key)
+    const opts: IndicatorOption[] = []
+    for (const c of cards) {
+      if (c.key) keys.add(c.key)
+      if (isNumericCard(c)) {
+        opts.push({
+          id: c.indicator_id,
+          key: c.key,
+          name: c.name,
+          unit: c.unit,
+          collector_name: c.collector_name,
+          site_name: c.site_name,
+          label: formatIndicatorOptionLabel(c)
+        })
+      }
+    }
     indicatorKeys.value = [...keys].sort()
+    indicatorOptions.value = opts.sort((a, b) => a.label.localeCompare(b.label))
   } catch {}
   try {
     const sites: any[] = await api.sites.list()
@@ -167,6 +185,7 @@ async function loadHints() {
 }
 
 function openCreate() {
+  editingTargetIndicator.value = null
   Object.assign(form, {
     id: 0,
     name: '',
@@ -175,6 +194,7 @@ function openCreate() {
     indicator_key: '',
     target_type: 'all',
     target_tags: [],
+    target_indicator_id: undefined,
     exclude_tags: [],
     cond_op: 'lt',
     cond_value: 0,
@@ -193,6 +213,7 @@ function openCreate() {
 function openEdit(row: RuleRow) {
   const c = row.conditions?.[0]
   const a = row.actions?.[0]
+  editingTargetIndicator.value = row.target_indicator || null
   Object.assign(form, {
     id: row.id,
     name: row.name,
@@ -201,6 +222,7 @@ function openEdit(row: RuleRow) {
     indicator_key: row.indicator_key,
     target_type: row.target_type,
     target_tags: [...(row.target_tags_arr || [])],
+    target_indicator_id: row.target_indicator_id || undefined,
     exclude_tags: [...(row.exclude_tags_arr || [])],
     cond_op: c?.op || 'lt',
     cond_value: c?.value ?? 0,
@@ -215,6 +237,19 @@ function openEdit(row: RuleRow) {
   exTagInputVisible.value = false
   dialog.value = true
 }
+
+function onIndicatorSelect(id: number) {
+  const opt = selectableIndicators.value.find(x => x.id === id)
+  if (opt) {
+    form.indicator_key = opt.key
+  }
+}
+
+watch(() => form.target_type, t => {
+  if (t === 'indicator' && form.target_indicator_id) {
+    onIndicatorSelect(form.target_indicator_id)
+  }
+})
 
 function showTagInput() {
   tagInputVisible.value = true
@@ -295,7 +330,12 @@ async function save() {
     ElMessage.error('name is required')
     return
   }
-  if (!form.indicator_key.trim()) {
+  if (form.target_type === 'indicator') {
+    if (!form.target_indicator_id) {
+      ElMessage.error('select a target indicator')
+      return
+    }
+  } else if (!form.indicator_key.trim()) {
     ElMessage.error('indicator key is required')
     return
   }
@@ -312,7 +352,8 @@ async function save() {
     indicator_key: form.indicator_key.trim(),
     target_type: form.target_type,
     target_tags: form.target_type === 'tags' ? form.target_tags : [],
-    exclude_tags: form.exclude_tags,
+    target_indicator_id: form.target_type === 'indicator' ? (form.target_indicator_id || 0) : 0,
+    exclude_tags: form.target_type === 'indicator' ? [] : form.exclude_tags,
     conditions: [{ type: 'compare', op: form.cond_op, value: Number(form.cond_value) }],
     actions: [{ type: form.action_type }],
     notify_channel_ids: form.notify_channel_ids,
@@ -346,6 +387,7 @@ async function toggleEnabled(row: RuleRow) {
       indicator_key: fresh.indicator_key,
       target_type: fresh.target_type,
       target_tags: fresh.target_tags_arr || [],
+      target_indicator_id: fresh.target_indicator_id || 0,
       exclude_tags: fresh.exclude_tags_arr || [],
       conditions: fresh.conditions || [],
       actions: fresh.actions || [],
@@ -418,6 +460,12 @@ onMounted(async () => {
         <div class="target-cell">
           <div>
             <span v-if="row.target_type === 'all'">All sites</span>
+            <span v-else-if="row.target_type === 'indicator'" class="target-indicator">
+              <el-tag size="small" effect="plain" type="primary" class="tag-cell-item">Card</el-tag>
+              <span class="target-indicator-label" :title="indicatorTargetTitle(row)">
+                {{ indicatorTargetLabel(row) }}
+              </span>
+            </span>
             <span v-else>
               <el-tag
                 v-for="t in row.target_tags_arr || []"
@@ -429,7 +477,7 @@ onMounted(async () => {
               <span v-if="!(row.target_tags_arr || []).length" class="tag-cell-empty">(none)</span>
             </span>
           </div>
-          <div v-if="(row.exclude_tags_arr || []).length" class="target-excl">
+          <div v-if="row.target_type !== 'indicator' && (row.exclude_tags_arr || []).length" class="target-excl">
             <span class="tag-cell-empty">excl:</span>
             <el-tag
               v-for="t in row.exclude_tags_arr || []"
@@ -469,6 +517,7 @@ onMounted(async () => {
         <el-form-item label="Indicator key">
           <el-autocomplete
             v-model="form.indicator_key"
+            :disabled="form.target_type === 'indicator'"
             :fetch-suggestions="(q: string, cb: any) => cb(
               indicatorKeys
                 .filter(k => !q || k.toLowerCase().includes(q.toLowerCase()))
@@ -477,6 +526,9 @@ onMounted(async () => {
             placeholder="e.g., balance"
             style="width: 240px"
           />
+          <span v-if="form.target_type === 'indicator'" class="form-hint">
+            Bound to the selected indicator below.
+          </span>
         </el-form-item>
 
         <el-form-item label="Condition">
@@ -572,7 +624,28 @@ onMounted(async () => {
           <el-radio-group v-model="form.target_type">
             <el-radio value="all">All sites</el-radio>
             <el-radio value="tags">Sites with tag(s)</el-radio>
+            <el-radio value="indicator">Specific indicator</el-radio>
           </el-radio-group>
+        </el-form-item>
+
+        <el-form-item v-if="form.target_type === 'indicator'" label="Indicator">
+          <el-select
+            v-model="form.target_indicator_id"
+            filterable
+            placeholder="Select a numeric indicator"
+            style="width: 100%"
+            @change="onIndicatorSelect"
+          >
+            <el-option
+              v-for="opt in selectableIndicators"
+              :key="opt.id"
+              :value="opt.id"
+              :label="opt.label"
+            />
+          </el-select>
+          <div class="form-hint" style="margin-left: 0; margin-top: 4px">
+            Enabled indicator-specific rules override global and tag rules for that indicator.
+          </div>
         </el-form-item>
 
         <el-form-item v-if="form.target_type === 'tags'" label="Tags">
@@ -610,7 +683,7 @@ onMounted(async () => {
           </div>
         </el-form-item>
 
-        <el-form-item label="Exclude tags">
+        <el-form-item v-if="form.target_type !== 'indicator'" label="Exclude tags">
           <div class="tag-editor">
             <el-tag
               v-for="t in form.exclude_tags"
@@ -704,6 +777,17 @@ onMounted(async () => {
 }
 .target-excl {
   font-size: 12px;
+}
+.target-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.target-indicator-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tag-cell-empty {
   color: var(--sg-text-muted);

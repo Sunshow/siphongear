@@ -101,28 +101,31 @@ func (d *Dispatcher) handle(ctx context.Context, ev events.Event) {
 		}
 	}
 
-	// Load this collector's indicator definitions keyed by Key.
+	// Load this collector's indicator definitions keyed by Key and ID.
 	var defs []models.Indicator
 	if err := d.db.WithContext(ctx).Where("collector_id = ?", collectorID).Find(&defs).Error; err != nil {
 		d.logger.Warn().Err(err).Uint("collector_id", collectorID).Msg("load indicators failed")
 		return
 	}
-	byKey := map[string]models.Indicator{}
-	for _, def := range defs {
-		byKey[def.Key] = def
-	}
-
-	// Load enabled rules for any of the keys in this run.
-	keys := make([]string, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
-	}
-	if len(keys) == 0 {
+	if len(defs) == 0 {
 		return
 	}
+	byKey := make(map[string]models.Indicator, len(defs))
+	byID := make(map[uint]models.Indicator, len(defs))
+	keys := make([]string, 0, len(defs))
+	indIDs := make([]uint, 0, len(defs))
+	for _, def := range defs {
+		byKey[def.Key] = def
+		byID[def.ID] = def
+		keys = append(keys, def.Key)
+		indIDs = append(indIDs, def.ID)
+	}
+
+	// Load enabled rules targeting either these specific indicators or their keys.
 	var ruleRows []models.ThresholdRule
 	if err := d.db.WithContext(ctx).
-		Where("enabled = ? AND indicator_key IN ?", true, keys).
+		Where("enabled = ? AND ((target_type = ? AND target_indicator_id IN ?) OR (target_type != ? AND indicator_key IN ?))",
+			true, rules.TargetIndicator, indIDs, rules.TargetIndicator, keys).
 		Order("priority asc, id asc").
 		Find(&ruleRows).Error; err != nil {
 		d.logger.Warn().Err(err).Msg("load rules failed")
@@ -132,23 +135,48 @@ func (d *Dispatcher) handle(ctx context.Context, ev events.Event) {
 		return
 	}
 
+	// Indicators with at least one valid enabled indicator-specific rule override
+	// global ("all") and tag ("tags") rules for that indicator.
+	hasIndicatorOverride := make(map[uint]bool)
 	for _, rule := range ruleRows {
-		ind, ok := byKey[rule.IndicatorKey]
-		if !ok {
-			continue
+		if rule.TargetType == rules.TargetIndicator && rule.TargetIndicatorID != 0 {
+			if _, err := rules.ParseConditions(rule.ConditionJSON); err == nil {
+				hasIndicatorOverride[rule.TargetIndicatorID] = true
+			}
 		}
-		if rule.TargetType == rules.TargetTags {
-			tagFilter := rules.ParseTargetTags(rule.TargetTags)
-			if !rules.TagsIntersect(tagFilter, siteTags) {
+	}
+
+	for _, rule := range ruleRows {
+		var ind models.Indicator
+		var ok bool
+		if rule.TargetType == rules.TargetIndicator {
+			ind, ok = byID[rule.TargetIndicatorID]
+			if !ok {
+				continue
+			}
+		} else {
+			ind, ok = byKey[rule.IndicatorKey]
+			if !ok {
+				continue
+			}
+			spec := rules.TargetSpec{
+				TargetType:  rule.TargetType,
+				TargetTags:  rules.ParseTargetTags(rule.TargetTags),
+				ExcludeTags: rules.ParseTargetTags(rule.ExcludeTags),
+			}
+			if !rules.MatchesSharedTarget(spec, siteTags) {
+				continue
+			}
+			if hasIndicatorOverride[ind.ID] {
+				// Reset any stale transition state for the overridden shared rule
+				// without firing a recovery notification.
+				_ = d.db.WithContext(ctx).
+					Where("rule_id = ? AND indicator_id = ?", rule.ID, ind.ID).
+					Delete(&models.RuleNotificationState{}).Error
 				continue
 			}
 		}
-		if excludeFilter := rules.ParseTargetTags(rule.ExcludeTags); len(excludeFilter) > 0 {
-			if rules.TagsIntersect(excludeFilter, siteTags) {
-				continue
-			}
-		}
-		raw, present := indicators[rule.IndicatorKey]
+		raw, present := indicators[ind.Key]
 		if !present {
 			continue
 		}
