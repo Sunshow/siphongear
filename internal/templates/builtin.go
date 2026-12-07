@@ -23,6 +23,22 @@ if (!token) throw new Error("credential has no access_token/api_key - create a n
 var uid = pick("user_id") || pick("uid");
 return { vars: { newapi_token: token, newapi_uid: uid } };`
 
+// newapiQuotaBalanceScript turns quota into USD. Some new-api forks answer an
+// expired or revoked token with HTTP 200 plus a {"success":false} body, so the
+// fetch step cannot see the failure. A missing $.data.quota therefore has to
+// fail the run: silently recording a zero balance corrupts the time series and
+// hides a dead credential until someone notices the dip.
+const newapiQuotaBalanceScript = `var q = payload.vars.quota_raw;
+if (q === undefined || q === null || isNaN(Number(q))) {
+  throw new Error('upstream /api/user/self returned no $.data.quota (token invalid or API changed); refusing to write 0');
+}
+var qpu = Number(payload.vars.quota_per_unit) || 500000;
+var u = Number(payload.vars.used_quota_raw) || 0;
+return { vars: {
+    balance: Number(q) / qpu,
+    used:    u / qpu,
+} };`
+
 // newapiSessionProbeScript flips vars.session_ok when the saved-cookie probe
 // request did not actually return an authenticated NewAPI payload.
 const newapiSessionProbeScript = `var status = Number(payload.vars.self_status || 0);
@@ -234,13 +250,7 @@ func init() {
 					}},
 				{Kind: "script.js.extract", Name: "compute balance",
 					Config: map[string]any{
-						"source": `var qpu = Number(payload.vars.quota_per_unit) || 500000;
-var q = Number(payload.vars.quota_raw) || 0;
-var u = Number(payload.vars.used_quota_raw) || 0;
-return { vars: {
-    balance: q / qpu,
-    used:    u / qpu,
-} };`,
+						"source":     newapiQuotaBalanceScript,
 						"timeout_ms": 2000,
 					}},
 			},
@@ -317,13 +327,7 @@ return { vars: {
 					}},
 				{Kind: "script.js.extract", Name: "compute balance",
 					Config: map[string]any{
-						"source": `var qpu = Number(payload.vars.quota_per_unit) || 500000;
-var q = Number(payload.vars.quota_raw) || 0;
-var u = Number(payload.vars.used_quota_raw) || 0;
-return { vars: {
-    balance: q / qpu,
-    used:    u / qpu,
-} };`,
+						"source":     newapiQuotaBalanceScript,
 						"timeout_ms": 2000,
 					}},
 			},

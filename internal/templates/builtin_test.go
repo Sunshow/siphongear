@@ -152,6 +152,63 @@ func TestNewAPIAccesstokenTemplate_MissingTokenFailsClearly(t *testing.T) {
 	}
 }
 
+// Some new-api forks answer a revoked access token with HTTP 200 plus a
+// {"success":false} body instead of 401, so fetch.http cannot see the failure.
+// The compute step must fail the run rather than persist a 0 balance; a real
+// production collector silently recorded five zero balance points this way.
+func TestNewAPIAccesstokenTemplate_UnauthorizedWithHTTP200Fails(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/user/self", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// No explicit WriteHeader: this is the 200 that hides the failure.
+		fmt.Fprint(w, `{"message":"Unauthorized, invalid access token","success":false}`)
+	})
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	def := buildDefinition(t, "newapi-balance-accesstoken", srv.URL, 5)
+
+	indicators, err := runPipeline(t, def, staticResolver{5: {"access_token": "nap_revoked"}})
+	if err == nil {
+		t.Fatalf("expected error, got balance=%v; a dead token must not be recorded as zero", indicators["balance"])
+	}
+	if !strings.Contains(err.Error(), "quota") {
+		t.Fatalf("error should point at the missing quota field, got: %v", err)
+	}
+}
+
+// The guard must not mistake an account that really is empty for a failed call.
+func TestNewAPIAccesstokenTemplate_ZeroQuotaStillRecorded(t *testing.T) {
+	srv, _ := newAPIServer(t, `{"success":true,"data":{"id":69,"quota":0,"used_quota":1000}}`, "Bearer nap_zero")
+	def := buildDefinition(t, "newapi-balance-accesstoken", srv.URL, 6)
+
+	indicators, err := runPipeline(t, def, staticResolver{6: {"access_token": "nap_zero"}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got, ok := indicators["balance"]
+	if !ok {
+		t.Fatal("balance indicator missing; an empty account must still report 0")
+	}
+	// goja exports integral numbers as int64 and fractions as float64.
+	var balance float64
+	switch x := got.(type) {
+	case float64:
+		balance = x
+	case int64:
+		balance = float64(x)
+	default:
+		t.Fatalf("balance type = %T, want a number", got)
+	}
+	if balance != 0 {
+		t.Fatalf("balance = %v, want 0", balance)
+	}
+}
+
 func TestRixAPIAccesstokenTemplate_Balance(t *testing.T) {
 	srv, _ := newAPIServer(t, `{"success":true,"data":{"balance":12.5}}`, "Bearer nap_rix")
 	def := buildDefinition(t, "rixapi-balance-accesstoken", srv.URL, 4)
