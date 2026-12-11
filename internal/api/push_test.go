@@ -328,3 +328,90 @@ func TestPublicPushRawHTMLPipelineAndFailureReport(t *testing.T) {
 		}
 	}
 }
+
+// Regression test: pushing {"indicators":{"balance":95.98}} (or flat {"balance":95.98})
+// to an existing collector that still has fetch.http steps configured in its
+// pipeline must NOT execute fetch.http against the upstream site; it must
+// directly persist the pushed indicator value.
+func TestPublicPushDirectIndicatorsSkipsExistingFetchPipeline(t *testing.T) {
+	env := setupPushTestEnv(t)
+
+	upstreamHits := 0
+	cfServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`turnstile verification failed`))
+	}))
+	defer cfServer.Close()
+
+	pipelineWithFetch := fmt.Sprintf(`{
+		"steps": [
+			{"kind": "fetch.http", "config": {"method": "GET", "url": %q}},
+			{"kind": "parse.json"},
+			{"kind": "extract.jsonpath", "config": {
+				"mappings": [{"name": "balance", "path": "$.data.balance", "type": "number"}]
+			}}
+		],
+		"indicators": [{"key": "balance"}]
+	}`, cfServer.URL)
+
+	col := models.Collector{
+		Name:         "ccCode Collector with Legacy Fetch Pipeline",
+		PipelineJSON: pipelineWithFetch,
+		ScheduleType: "push",
+		Enabled:      true,
+	}
+	if err := env.db.Create(&col).Error; err != nil {
+		t.Fatal(err)
+	}
+	ind := models.Indicator{CollectorID: col.ID, Key: "balance", Name: "Balance", Type: "number", Unit: "USD"}
+	if err := env.db.Create(&ind).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	pushKey := env.createAPIKey(t, "cccode-agent", "push,read", "")
+
+	// 1) Envelope direct push: {"indicators":{"balance":95.98}}
+	{
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/public/collectors/%d/push", col.ID),
+			bytes.NewBufferString(`{"indicators":{"balance":95.98}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-API-Key", pushKey)
+		w := httptest.NewRecorder()
+		env.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("direct push status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	}
+
+	// 2) Flat shorthand direct push: {"balance":96.50}
+	{
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/public/collectors/%d/push", col.ID),
+			bytes.NewBufferString(`{"balance":96.50}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-API-Key", pushKey)
+		w := httptest.NewRecorder()
+		env.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("flat direct push status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	}
+
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream HTTP requests during direct indicator push, got %d", upstreamHits)
+	}
+
+	var dps []models.DataPoint
+	if err := env.db.Where("collector_id = ? AND indicator_id = ?", col.ID, ind.ID).Order("id asc").Find(&dps).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(dps) != 2 {
+		t.Fatalf("datapoints count = %d, want 2", len(dps))
+	}
+	if dps[0].ValueNum == nil || *dps[0].ValueNum != 95.98 {
+		t.Fatalf("dp[0] = %v, want 95.98", dps[0].ValueNum)
+	}
+	if dps[1].ValueNum == nil || *dps[1].ValueNum != 96.50 {
+		t.Fatalf("dp[1] = %v, want 96.50", dps[1].ValueNum)
+	}
+}

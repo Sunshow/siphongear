@@ -174,6 +174,29 @@ func collectorHasEnabledSteps(c models.Collector) bool {
 	return false
 }
 
+// allKeysMatchIndicators reports whether every key in m matches a configured
+// indicator key on the collector, allowing flat {"balance": 95.98} shorthand
+// even when the collector still retains pull pipeline steps.
+func (s *Server) allKeysMatchIndicators(c *gin.Context, collectorID uint, m map[string]any) bool {
+	if len(m) == 0 {
+		return false
+	}
+	var defs []models.Indicator
+	if err := s.DB.WithContext(c.Request.Context()).Where("collector_id = ?", collectorID).Find(&defs).Error; err != nil || len(defs) == 0 {
+		return false
+	}
+	known := make(map[string]struct{}, len(defs))
+	for _, d := range defs {
+		known[d.Key] = struct{}{}
+	}
+	for k := range m {
+		if _, ok := known[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func parseTruthyQuery(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes":
@@ -316,7 +339,7 @@ func (s *Server) executePush(c *gin.Context, collectorID uint, source string, al
 					in.Object = parsed
 				}
 			}
-		} else if m, ok := anyVal.(map[string]any); ok && !collectorHasEnabledSteps(col) {
+		} else if m, ok := anyVal.(map[string]any); ok && (!collectorHasEnabledSteps(col) || s.allKeysMatchIndicators(c, collectorID, m)) {
 			in.Indicators = m
 		} else {
 			in.Body = rawBytes

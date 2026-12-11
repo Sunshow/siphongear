@@ -469,8 +469,8 @@ func (s *Server) runCollector(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	if col.ScheduleType == "push" && !collectorHasEnabledSteps(col) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "push collector has no pipeline steps; submit data via /push endpoint"})
+	if col.ScheduleType == "push" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "push collector cannot be actively triggered; submit data via /push endpoint"})
 		return
 	}
 	var req runReq

@@ -87,6 +87,10 @@ const pushSending = ref(false)
 
 const originUrl = computed(() => (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:7080'))
 const publicPushUrl = computed(() => `${originUrl.value}/api/public/collectors/${collector.value.id || ':id'}/push`)
+const hasEnabledFetchSteps = computed(() =>
+  Array.isArray(def.value?.steps) &&
+  def.value.steps.some((s: any) => s?.enabled !== false && typeof s?.kind === 'string' && s.kind.startsWith('fetch.'))
+)
 
 function sampleIndicatorsObj(): Record<string, any> {
   const sample: Record<string, any> = {}
@@ -696,6 +700,23 @@ onMounted(load)
               <strong>parsed indicator values directly</strong> (no pipeline steps needed) or
               <strong>raw HTML/JSON payloads</strong> to run through this collector's <em>Transform → Parse → Extract</em>
               pipeline. Authenticate using an API Key with the <code>push</code> permission.
+            </div>
+          </template>
+        </el-alert>
+
+        <el-alert
+          v-if="hasEnabledFetchSteps"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="session-alert"
+          title="This collector still has active fetch.* steps in its Pipeline"
+        >
+          <template #default>
+            <div class="session-alert-text">
+              <strong>Direct indicator pushes</strong> (<code>{"indicators": ...}</code>) automatically bypass all
+              pipeline steps and save your reported values directly. If you want to push <strong>raw HTML/JSON</strong>
+              for pipeline parsing, disable or delete the <code>fetch.*</code> steps in the Pipeline tab first.
             </div>
           </template>
         </el-alert>

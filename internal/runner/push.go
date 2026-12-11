@@ -17,7 +17,7 @@ import (
 
 var (
 	ErrCollectorDisabled = errors.New("collector is disabled")
-	ErrEmptyPush         = errors.New("no indicators provided and collector has no enabled pipeline steps")
+	ErrEmptyPush         = errors.New("no indicators provided and no raw payload for pipeline execution")
 )
 
 // PushInput describes data pushed by an external tool or UI test-push.
@@ -84,7 +84,12 @@ func (r *Runner) Push(ctx context.Context, collectorID uint, in PushInput, dryRu
 
 	isFailureReport := strings.EqualFold(strings.TrimSpace(in.Status), "failed") || strings.TrimSpace(in.Error) != ""
 	hasSteps := hasEnabledSteps(def)
-	if !isFailureReport && !hasSteps && len(in.Indicators) == 0 {
+	hasRawPayload := len(in.Body) > 0 || in.Object != nil
+	// Direct indicator pushes ({"indicators": {...}} without body/object) must
+	// record the reported values directly without executing pipeline steps (such
+	// as leftover fetch.http steps on a collector converted from pull to push).
+	shouldRunPipeline := hasSteps && (hasRawPayload || (len(in.Indicators) == 0 && len(in.Vars) > 0))
+	if !isFailureReport && !shouldRunPipeline && len(in.Indicators) == 0 {
 		return nil, ErrEmptyPush
 	}
 
@@ -175,7 +180,7 @@ func (r *Runner) Push(ctx context.Context, collectorID uint, in PushInput, dryRu
 		finalVars[k] = v
 	}
 
-	if hasSteps {
+	if shouldRunPipeline {
 		timeout := time.Duration(c.Timeout) * time.Second
 		if timeout <= 0 {
 			timeout = 60 * time.Second
