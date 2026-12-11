@@ -9,12 +9,14 @@ import (
 
 	"github.com/sunshow/siphongear/internal/apikey"
 	"github.com/sunshow/siphongear/internal/auth"
+	"github.com/sunshow/siphongear/internal/store/models"
 )
 
 const (
 	ctxUserID    = "uid"
 	ctxUsername  = "username"
 	ctxAPIKeyID  = "api_key_id"
+	ctxAPIKey    = "api_key"
 	headerAPIKey = "X-API-Key"
 	queryAPIKey  = "api_key"
 )
@@ -63,6 +65,29 @@ func apiKeyMiddleware(v *apikey.Verifier) gin.HandlerFunc {
 			return
 		}
 		c.Set(ctxAPIKeyID, row.ID)
+		c.Set(ctxAPIKey, row)
+		c.Next()
+	}
+}
+
+func currentAPIKey(c *gin.Context) *models.APIKey {
+	v, ok := c.Get(ctxAPIKey)
+	if !ok {
+		return nil
+	}
+	row, _ := v.(*models.APIKey)
+	return row
+}
+
+func requireAPIKeyScope(scope string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		key := currentAPIKey(c)
+		if !apikey.HasScope(key, scope) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": "api key lacks required scope: " + scope,
+			})
+			return
+		}
 		c.Next()
 	}
 }

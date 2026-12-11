@@ -93,7 +93,8 @@ async function refreshAll() {
   if (loading.value) return
   loading.value = true
   try {
-    const ids = Array.from(new Set(filteredCards.value.map(c => c.collector_id))).filter(Boolean)
+    const pullCards = filteredCards.value.filter(c => c.schedule_type !== 'push')
+    const ids = Array.from(new Set(pullCards.map(c => c.collector_id))).filter(Boolean)
     if (!ids.length) {
       const [dashboardCards, allRules] = await Promise.all([
         api.dashboard(),
@@ -101,6 +102,9 @@ async function refreshAll() {
       ])
       cards.value = dashboardCards
       rulesList.value = allRules
+      if (filteredCards.value.length > 0) {
+        ElMessage.info('reloaded push collector data')
+      }
       return
     }
     const results = await Promise.allSettled(ids.map(id => api.collectors.run(id, {})))
@@ -191,7 +195,7 @@ function relativeTime(iso: string | null): string {
 function statusType(status: string): 'success' | 'danger' | 'info' | 'warning' {
   if (status === 'success') return 'success'
   if (status === 'failed') return 'danger'
-  if (status === 'running') return 'warning'
+  if (status === 'running' || status === 'stale') return 'warning'
   return 'info'
 }
 
@@ -223,6 +227,10 @@ function gotoRuns(card: Card) {
 
 function gotoEdit(card: Card) {
   router.push({ name: 'collector-edit', params: { id: card.collector_id } })
+}
+
+function gotoPushGuide(card: Card) {
+  router.push({ name: 'collector-edit', params: { id: card.collector_id }, query: { tab: 'push' } })
 }
 
 interface RuleBadge {
@@ -567,6 +575,12 @@ onBeforeUnmount(stopTimer)
                 <span class="ts">{{ relativeTime(c.ts) }}</span>
                 <div class="actions">
                   <el-button
+                    v-if="c.schedule_type === 'push'"
+                    link size="small" type="warning"
+                    @click="gotoPushGuide(c)"
+                  >Push</el-button>
+                  <el-button
+                    v-else
                     link size="small" :loading="refreshing[c.collector_id]"
                     @click="refresh(c)"
                   >Run</el-button>

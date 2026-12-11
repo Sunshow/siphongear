@@ -99,6 +99,7 @@ func openDispatcherTestDB(t *testing.T) *gorm.DB {
 		&models.NotificationChannel{},
 		&models.NotificationLog{},
 		&models.RuleNotificationState{},
+		&models.CollectorAlertState{},
 	); err != nil {
 		t.Fatal(err)
 	}

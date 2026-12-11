@@ -29,6 +29,7 @@ const id = computed(() => Number(route.params.id || 0))
 
 const sites = ref<any[]>([])
 const stepMeta = ref<any[]>([])
+const notifyChannels = ref<any[]>([])
 const drawer = ref(false)
 const dryResult = ref<any>(null)
 const templateDialog = ref(false)
@@ -42,6 +43,8 @@ const collector = ref<any>({
   pipeline_json: '',
   schedule_type: 'none',
   schedule_spec: '',
+  stale_timeout: '',
+  notify_channel_ids: '',
   enabled: true,
   timeout: 60
 })
@@ -58,6 +61,145 @@ const sessions = ref<SessionRow[]>([])
 const sessionsLoading = ref(false)
 const clearingSessionId = ref(0)
 const clearingAllSessions = ref(false)
+
+const notifyChannelIds = computed<number[]>({
+  get() {
+    const raw = String(collector.value.notify_channel_ids || '')
+    if (!raw.trim()) return []
+    return raw
+      .split(',')
+      .map(s => Number(s.trim()))
+      .filter(n => Number.isInteger(n) && n > 0)
+  },
+  set(ids: number[]) {
+    collector.value.notify_channel_ids = (ids || []).filter(n => n > 0).join(',')
+  }
+})
+
+// --- push guide & interactive test -------------------------------------------
+
+const pushMode = ref<'direct' | 'raw' | 'failed'>('direct')
+const pushDirectText = ref('')
+const pushRawContentType = ref('text/html')
+const pushRawText = ref('<html><body><div class="balance">128.50</div></body></html>')
+const pushFailureError = ref('Cloudflare challenge blocked external scraper')
+const pushSending = ref(false)
+
+const originUrl = computed(() => (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:7080'))
+const publicPushUrl = computed(() => `${originUrl.value}/api/public/collectors/${collector.value.id || ':id'}/push`)
+
+function sampleIndicatorsObj(): Record<string, any> {
+  const sample: Record<string, any> = {}
+  if (indicators.value.length) {
+    for (const ind of indicators.value) {
+      if (!ind.key) continue
+      if (ind.type === 'string') sample[ind.key] = 'ok'
+      else if (ind.type === 'bool') sample[ind.key] = true
+      else if (ind.type === 'json') sample[ind.key] = { status: 'ok' }
+      else sample[ind.key] = 123.45
+    }
+  }
+  if (!Object.keys(sample).length) {
+    sample.balance = 123.45
+  }
+  return sample
+}
+
+function resetPushDirectSample() {
+  pushDirectText.value = JSON.stringify({ indicators: sampleIndicatorsObj() }, null, 2)
+}
+
+const curlDirectExample = computed(() => {
+  const payload = JSON.stringify({ indicators: sampleIndicatorsObj() })
+  return `curl -X POST "${publicPushUrl.value}" \\
+  -H "X-API-Key: sg_YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '${payload}'`
+})
+
+const curlRawExample = computed(() => {
+  return `curl -X POST "${publicPushUrl.value}?raw=1" \\
+  -H "X-API-Key: sg_YOUR_API_KEY" \\
+  -H "Content-Type: text/html" \\
+  --data-binary @page.html`
+})
+
+const curlFailureExample = computed(() => {
+  return `curl -X POST "${publicPushUrl.value}" \\
+  -H "X-API-Key: sg_YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"status":"failed","error":"Cloudflare challenge blocked"}'`
+})
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('copied to clipboard')
+  } catch {
+    ElMessage.warning('copy failed; please select and copy manually')
+  }
+}
+
+async function sendTestPush(isDryRun: boolean) {
+  if (!collector.value.id) {
+    ElMessage.warning('save collector first')
+    return
+  }
+  pushSending.value = true
+  try {
+    collector.value.pipeline_json = pipelineJson()
+    await api.collectors.update(collector.value.id, collector.value)
+
+    let res: any
+    if (pushMode.value === 'direct') {
+      let parsed: any
+      try {
+        parsed = JSON.parse(pushDirectText.value || '{}')
+      } catch (e: any) {
+        ElMessage.error('Invalid JSON in indicators payload')
+        return
+      }
+      res = await api.collectors.push(collector.value.id, parsed, { dry_run: isDryRun })
+    } else if (pushMode.value === 'raw') {
+      res = await api.collectors.push(collector.value.id, pushRawText.value, {
+        dry_run: isDryRun,
+        raw: true,
+        contentType: pushRawContentType.value
+      })
+    } else {
+      res = await api.collectors.push(
+        collector.value.id,
+        { status: 'failed', error: pushFailureError.value || 'test failure' },
+        { dry_run: isDryRun }
+      )
+    }
+
+    if (isDryRun) {
+      dryResult.value = res
+      drawer.value = true
+    } else {
+      const persisted = (res?.persisted_keys || []).length
+      const unmatched = res?.unmatched_keys || []
+      if (res?.run?.status === 'failed') {
+        ElMessage.warning(`Run #${res.run.id} recorded as failed`)
+      } else if (unmatched.length) {
+        ElMessage.warning(`Run #${res?.run?.id}: saved ${persisted} key(s); unmatched: ${unmatched.join(', ')}`)
+      } else {
+        ElMessage.success(`Run #${res?.run?.id}: pushed ${persisted} indicator(s)`)
+      }
+      collector.value = await api.collectors.get(collector.value.id)
+    }
+  } catch (e: any) {
+    if (isDryRun) {
+      dryResult.value = e?.response?.data || { error: e?.message || 'push dry run failed' }
+      drawer.value = true
+    } else {
+      ElMessage.error(e?.response?.data?.error || 'push failed')
+    }
+  } finally {
+    pushSending.value = false
+  }
+}
 
 const stages = [
   { key: 'input', color: '#409eff', label: 'INPUT' },
@@ -187,6 +329,7 @@ async function loadSessions() {
 
 function onTabChange(name: any) {
   if (String(name) === 'session') loadSessions()
+  if (String(name) === 'push' && !pushDirectText.value) resetPushDirectSample()
 }
 
 async function clearSession(row: SessionRow) {
@@ -243,13 +386,22 @@ function moveStep(idx: number, dir: -1 | 1) {
 }
 
 async function load() {
-  [sites.value, stepMeta.value] = await Promise.all([api.sites.list(), api.registry()])
+  ;[sites.value, stepMeta.value, notifyChannels.value] = await Promise.all([
+    api.sites.list(),
+    api.registry(),
+    api.notify.channels.list().catch(() => [])
+  ])
   if (id.value) {
     const c = await api.collectors.get(id.value)
     collector.value = c
     try { def.value = c.pipeline_json ? normalizeSteps(JSON.parse(c.pipeline_json)) : { steps: [], indicators: [] } }
     catch (e) { def.value = { steps: [], indicators: [] } }
     indicators.value = await api.indicators.list(id.value)
+    resetPushDirectSample()
+    if (route.query.tab) {
+      activeTab.value = String(route.query.tab)
+      onTabChange(activeTab.value)
+    }
   }
   if (!id.value && (route.query.template || route.query.fromTemplate === '1')) {
     presetTemplate.value = route.query.template ? String(route.query.template) : ''
@@ -276,6 +428,16 @@ async function save() {
 async function dryRun() {
   if (!collector.value.id) {
     ElMessage.warning('save first')
+    return
+  }
+  if (collector.value.schedule_type === 'push') {
+    if (activeTab.value !== 'push') {
+      activeTab.value = 'push'
+      if (!pushDirectText.value) resetPushDirectSample()
+      ElMessage.info('Provide sample push data below and click Test (Dry Run)')
+      return
+    }
+    await sendTestPush(true)
     return
   }
   collector.value.pipeline_json = pipelineJson()
@@ -393,12 +555,59 @@ onMounted(load)
               <el-option label="Interval" value="interval" />
               <el-option label="Cron" value="cron" />
               <el-option label="Event" value="event" />
+              <el-option label="Push (External Report)" value="push" />
             </el-select>
           </el-form-item>
-          <el-form-item label="Schedule Spec">
+          <el-form-item v-if="collector.schedule_type !== 'none' && collector.schedule_type !== 'push'" label="Schedule Spec">
             <el-input v-model="collector.schedule_spec"
               :placeholder="collector.schedule_type === 'interval' ? '5m / 30s / 1h' : collector.schedule_type === 'cron' ? '0 */15 * * * *' : 'collector.<id>.completed'" />
           </el-form-item>
+          <template v-if="collector.schedule_type === 'push' || collector.stale_timeout || collector.notify_channel_ids">
+            <el-form-item label="Stale Timeout">
+              <div style="width: 100%">
+                <el-input
+                  v-model="collector.stale_timeout"
+                  clearable
+                  placeholder="Optional, e.g. 30m / 2h / 24h (empty = disabled)"
+                />
+                <div class="preset-row">
+                  <span class="muted">Presets:</span>
+                  <el-tag
+                    v-for="p in ['30m', '1h', '6h', '24h']"
+                    :key="p"
+                    size="small"
+                    effect="plain"
+                    class="preset-chip"
+                    @click="collector.stale_timeout = p"
+                  >{{ p }}</el-tag>
+                </div>
+                <div class="form-hint">
+                  Marks collector status as <code>stale</code> and sends an alert if no successful report arrives within this duration.
+                </div>
+              </div>
+            </el-form-item>
+            <el-form-item label="Alert Channels">
+              <div style="width: 100%">
+                <el-select
+                  v-model="notifyChannelIds"
+                  multiple
+                  clearable
+                  style="width: 100%"
+                  placeholder="Optional channels for push failure / stale / recovery alerts"
+                >
+                  <el-option
+                    v-for="ch in notifyChannels"
+                    :key="ch.id"
+                    :label="`${ch.name} (${ch.type})${ch.enabled ? '' : ' [disabled]'}`"
+                    :value="ch.id"
+                  />
+                </el-select>
+                <div class="form-hint">
+                  Fires transition notifications when an external push reports failure, goes stale, or recovers.
+                </div>
+              </div>
+            </el-form-item>
+          </template>
         </el-form>
       </el-tab-pane>
 
@@ -471,6 +680,118 @@ onMounted(load)
 
       <el-tab-pane label="Indicators" name="indicators" :disabled="!collector.id">
         <IndicatorsEditor v-if="collector.id" :collector-id="collector.id" v-model:indicators="indicators" />
+      </el-tab-pane>
+
+      <el-tab-pane label="Push Guide & Test" name="push" :disabled="!collector.id" lazy>
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          class="session-alert"
+          title="External Data Push (Cloudflare / Browser / Remote Agent)"
+        >
+          <template #default>
+            <div class="session-alert-text">
+              External scripts, browser extensions, or local Playwright/DrissionPage workers can push either
+              <strong>parsed indicator values directly</strong> (no pipeline steps needed) or
+              <strong>raw HTML/JSON payloads</strong> to run through this collector's <em>Transform → Parse → Extract</em>
+              pipeline. Authenticate using an API Key with the <code>push</code> permission.
+            </div>
+          </template>
+        </el-alert>
+
+        <div class="push-endpoint-box">
+          <el-tag type="warning" effect="dark" size="small">POST</el-tag>
+          <code class="push-url">{{ publicPushUrl }}</code>
+          <el-button size="small" @click="copyText(publicPushUrl)">Copy URL</el-button>
+          <el-button size="small" link type="primary" @click="router.push({ name: 'api-keys' })">Manage API Keys →</el-button>
+        </div>
+
+        <div class="push-grid">
+          <div class="push-card">
+            <div class="push-card-head">
+              <strong>1. Direct Indicator Values (No Pipeline Required)</strong>
+              <el-button size="small" link type="primary" @click="copyText(curlDirectExample)">Copy cURL</el-button>
+            </div>
+            <pre class="code-block">{{ curlDirectExample }}</pre>
+
+            <div class="push-card-head" style="margin-top: 12px">
+              <strong>2. Raw HTML / JSON (Parsed by Pipeline Steps)</strong>
+              <el-button size="small" link type="primary" @click="copyText(curlRawExample)">Copy cURL</el-button>
+            </div>
+            <pre class="code-block">{{ curlRawExample }}</pre>
+
+            <div class="push-card-head" style="margin-top: 12px">
+              <strong>3. Report External Failure</strong>
+              <el-button size="small" link type="primary" @click="copyText(curlFailureExample)">Copy cURL</el-button>
+            </div>
+            <pre class="code-block">{{ curlFailureExample }}</pre>
+          </div>
+
+          <div class="push-card">
+            <div class="push-card-head">
+              <strong>Interactive Test Push</strong>
+              <el-button v-if="pushMode === 'direct'" size="small" link @click="resetPushDirectSample">
+                Reset from Indicators
+              </el-button>
+            </div>
+
+            <el-form label-position="top" style="margin-top: 8px">
+              <el-form-item label="Payload Mode">
+                <el-radio-group v-model="pushMode" size="small">
+                  <el-radio-button value="direct">Direct Indicators</el-radio-button>
+                  <el-radio-button value="raw">Raw Payload (Pipeline)</el-radio-button>
+                  <el-radio-button value="failed">Simulate Failure</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
+
+              <template v-if="pushMode === 'direct'">
+                <el-form-item label="JSON Payload">
+                  <el-input
+                    v-model="pushDirectText"
+                    type="textarea"
+                    :rows="9"
+                    class="mono-textarea"
+                    placeholder='{"indicators": {"balance": 123.45}}'
+                  />
+                </el-form-item>
+              </template>
+
+              <template v-else-if="pushMode === 'raw'">
+                <el-form-item label="Content-Type">
+                  <el-select v-model="pushRawContentType" style="width: 220px">
+                    <el-option label="text/html" value="text/html" />
+                    <el-option label="application/json" value="application/json" />
+                    <el-option label="text/plain" value="text/plain" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="Raw Body (passed into Pipeline Step #1)">
+                  <el-input
+                    v-model="pushRawText"
+                    type="textarea"
+                    :rows="8"
+                    class="mono-textarea"
+                  />
+                </el-form-item>
+              </template>
+
+              <template v-else>
+                <el-form-item label="Failure Error Message">
+                  <el-input v-model="pushFailureError" placeholder="e.g. Cloudflare challenge blocked" />
+                </el-form-item>
+              </template>
+
+              <div class="push-test-actions">
+                <el-button :loading="pushSending" @click="sendTestPush(true)">
+                  Test (Dry Run)
+                </el-button>
+                <el-button type="primary" :loading="pushSending" @click="sendTestPush(false)">
+                  Send Push (Save Data)
+                </el-button>
+              </div>
+            </el-form>
+          </div>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="Session" name="session" :disabled="!collector.id" lazy>
@@ -663,6 +984,66 @@ onMounted(load)
 .session-count { font-size: 12px; }
 .session-table { width: 100%; }
 .session-var-tag { margin: 0 4px 2px 0; }
+.preset-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.preset-chip { cursor: pointer; }
+.form-hint { color: var(--sg-text-muted); font-size: 12px; line-height: 1.4; margin-top: 4px; }
+.push-endpoint-box {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--sg-border-soft);
+  border-radius: var(--sg-radius);
+  background: var(--sg-bg-card);
+  margin-bottom: 14px;
+}
+.push-url {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px;
+  word-break: break-all;
+  flex: 1;
+}
+.push-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+}
+.push-card {
+  border: 1px solid var(--sg-border-soft);
+  border-radius: var(--sg-radius);
+  background: var(--sg-bg-card);
+  padding: 14px;
+}
+.push-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.code-block {
+  margin: 6px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--sg-bg-page);
+  border: 1px solid var(--sg-border-soft);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mono-textarea :deep(textarea) {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+.push-test-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 @media (max-width: 768px) {
   .step-head :deep(.el-select),
   .step-head :deep(.el-input) {

@@ -631,4 +631,20 @@ return { vars: { balance: balance, images_generated: images } };`,
 			{Key: "images_generated", Name: "已生图", Type: "number", Display: "line"},
 		},
 	})
+
+	Register(Template{
+		Name:            "external-push-balance",
+		Description:     "外部上报通用模板：适用于开启 Cloudflare 验证且无 API 的网站，由外部工具（脚本 / 浏览器扩展）抓取后通过 Push API 上报指标",
+		NeedsCredential: false,
+		ScheduleType:    "push",
+		Timeout:         30,
+		Variables:       []TemplateVariable{},
+		Pipeline: pipeline.Definition{
+			Steps:      []pipeline.StepConfig{},
+			Indicators: []pipeline.IndicatorBind{{Key: "balance"}},
+		},
+		Indicators: []TemplateIndicator{
+			{Key: "balance", Name: "余额", Type: "number", Display: "line"},
+		},
+	})
 }

@@ -3,6 +3,9 @@ package runner
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,23 +103,11 @@ type RunResult struct {
 
 // Trigger runs a collector by ID.
 func (r *Runner) Trigger(ctx context.Context, collectorID uint, trigger string, params map[string]any, dryRun bool) (*RunResult, error) {
-	r.mu.Lock()
-	if _, running := r.active[collectorID]; running {
-		r.mu.Unlock()
-		return nil, fmt.Errorf("collector %d is already running", collectorID)
+	release, err := r.acquireCollector(collectorID)
+	if err != nil {
+		return nil, err
 	}
-	done := make(chan struct{})
-	r.active[collectorID] = done
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.active, collectorID)
-		close(done)
-		r.mu.Unlock()
-	}()
-
-	r.sem <- struct{}{}
-	defer func() { <-r.sem }()
+	defer release()
 
 	var c models.Collector
 	if err := r.db.WithContext(ctx).First(&c, collectorID).Error; err != nil {
@@ -190,6 +181,23 @@ func (r *Runner) Trigger(ctx context.Context, collectorID uint, trigger string, 
 	engine := pipeline.NewEngine()
 	res, runErr := engine.Run(pCtx, def, initial)
 
+	defs := r.loadIndicatorDefs(ctx, collectorID)
+	if runErr == nil && res != nil {
+		if res.Indicators == nil {
+			res.Indicators = map[string]any{}
+		}
+		if res.Payload != nil {
+			for _, d := range defs {
+				if _, exists := res.Indicators[d.Key]; !exists {
+					if v, ok := res.Payload.Vars[d.Key]; ok {
+						res.Indicators[d.Key] = v
+					}
+				}
+			}
+		}
+		coerceIndicators(res.Indicators, defs)
+	}
+
 	end := time.Now()
 	run.FinishedAt = &end
 	run.DurationMS = end.Sub(run.StartedAt).Milliseconds()
@@ -201,15 +209,20 @@ func (r *Runner) Trigger(ctx context.Context, collectorID uint, trigger string, 
 	}
 	if !dryRun {
 		_ = r.db.Save(run).Error
-		_ = r.db.Model(&models.Collector{}).Where("id = ?", collectorID).Updates(map[string]any{
+		updates := map[string]any{
 			"last_run_at": end,
 			"last_status": run.Status,
-		}).Error
+		}
+		if runErr == nil {
+			updates["last_success_at"] = end
+		}
+		_ = r.db.Model(&models.Collector{}).Where("id = ?", collectorID).Updates(updates).Error
 		if runErr == nil && res != nil {
-			r.persistDataPoints(collectorID, run.ID, end, res.Indicators)
+			r.persistDataPointsWithDefs(collectorID, run.ID, end, res.Indicators, defs)
 			r.bus.Publish("run.completed", map[string]any{
 				"collector_id": collectorID,
 				"run_id":       run.ID,
+				"trigger":      trigger,
 				"status":       run.Status,
 				"indicators":   res.Indicators,
 			})
@@ -242,22 +255,121 @@ func (r *Runner) WaitInactive(ctx context.Context, collectorID uint) error {
 	}
 }
 
+func (r *Runner) acquireCollector(collectorID uint) (func(), error) {
+	r.mu.Lock()
+	if _, running := r.active[collectorID]; running {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("collector %d is already running", collectorID)
+	}
+	done := make(chan struct{})
+	r.active[collectorID] = done
+	r.mu.Unlock()
+
+	r.sem <- struct{}{}
+	return func() {
+		<-r.sem
+		r.mu.Lock()
+		delete(r.active, collectorID)
+		close(done)
+		r.mu.Unlock()
+	}, nil
+}
+
+func (r *Runner) loadIndicatorDefs(ctx context.Context, collectorID uint) []models.Indicator {
+	var defs []models.Indicator
+	if err := r.db.WithContext(ctx).Where("collector_id = ?", collectorID).Find(&defs).Error; err != nil {
+		log.Warn().Err(err).Uint("collector_id", collectorID).Msg("load indicators failed")
+		return nil
+	}
+	return defs
+}
+
+func coerceIndicators(indicators map[string]any, defs []models.Indicator) {
+	if len(indicators) == 0 || len(defs) == 0 {
+		return
+	}
+	byKey := make(map[string]models.Indicator, len(defs))
+	for _, d := range defs {
+		byKey[d.Key] = d
+	}
+	for k, val := range indicators {
+		def, ok := byKey[k]
+		if !ok || val == nil {
+			continue
+		}
+		switch def.Type {
+		case "number":
+			switch x := val.(type) {
+			case float64:
+			case float32:
+				indicators[k] = float64(x)
+			case int:
+				indicators[k] = float64(x)
+			case int32:
+				indicators[k] = float64(x)
+			case int64:
+				indicators[k] = float64(x)
+			case uint:
+				indicators[k] = float64(x)
+			case uint32:
+				indicators[k] = float64(x)
+			case uint64:
+				indicators[k] = float64(x)
+			case string:
+				if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+					indicators[k] = f
+				}
+			}
+		case "string":
+			if _, ok := val.(string); !ok {
+				indicators[k] = fmt.Sprint(val)
+			}
+		case "bool":
+			if s, ok := val.(string); ok {
+				if b, err := strconv.ParseBool(strings.TrimSpace(s)); err == nil {
+					indicators[k] = b
+				}
+			}
+		}
+	}
+}
+
+func classifyIndicatorKeys(indicators map[string]any, defs []models.Indicator) (persisted []string, unmatched []string) {
+	byKey := make(map[string]struct{}, len(defs))
+	for _, d := range defs {
+		byKey[d.Key] = struct{}{}
+	}
+	for k := range indicators {
+		if _, ok := byKey[k]; ok {
+			persisted = append(persisted, k)
+		} else {
+			unmatched = append(unmatched, k)
+		}
+	}
+	sort.Strings(persisted)
+	sort.Strings(unmatched)
+	return persisted, unmatched
+}
+
 func (r *Runner) persistDataPoints(collectorID uint, runID uint64, ts time.Time, indicators map[string]any) {
 	if len(indicators) == 0 {
 		return
 	}
-	var defs []models.Indicator
-	if err := r.db.Where("collector_id = ?", collectorID).Find(&defs).Error; err != nil {
-		log.Warn().Err(err).Msg("load indicators failed")
+	defs := r.loadIndicatorDefs(context.Background(), collectorID)
+	r.persistDataPointsWithDefs(collectorID, runID, ts, indicators, defs)
+}
+
+func (r *Runner) persistDataPointsWithDefs(collectorID uint, runID uint64, ts time.Time, indicators map[string]any, defs []models.Indicator) {
+	if len(indicators) == 0 || len(defs) == 0 {
 		return
 	}
-	byKey := map[string]models.Indicator{}
+	byKey := make(map[string]models.Indicator, len(defs))
 	for _, d := range defs {
 		byKey[d.Key] = d
 	}
 	for key, val := range indicators {
 		def, ok := byKey[key]
-		if !ok {
+		if !ok || val == nil {
 			continue
 		}
 		dp := &models.DataPoint{
@@ -269,10 +381,25 @@ func (r *Runner) persistDataPoints(collectorID uint, runID uint64, ts time.Time,
 		switch v := val.(type) {
 		case float64:
 			dp.ValueNum = &v
+		case float32:
+			f := float64(v)
+			dp.ValueNum = &f
 		case int:
 			f := float64(v)
 			dp.ValueNum = &f
+		case int32:
+			f := float64(v)
+			dp.ValueNum = &f
 		case int64:
+			f := float64(v)
+			dp.ValueNum = &f
+		case uint:
+			f := float64(v)
+			dp.ValueNum = &f
+		case uint32:
+			f := float64(v)
+			dp.ValueNum = &f
+		case uint64:
 			f := float64(v)
 			dp.ValueNum = &f
 		case string:

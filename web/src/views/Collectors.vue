@@ -79,7 +79,15 @@ async function remove(row: any) {
 function gotoNew() { router.push({ name: 'collector-new' }) }
 function gotoNewFromTemplate() { router.push({ name: 'collector-new', query: { fromTemplate: '1' } }) }
 function gotoEdit(row: any) { router.push({ name: 'collector-edit', params: { id: row.id } }) }
+function gotoPush(row: any) { router.push({ name: 'collector-edit', params: { id: row.id }, query: { tab: 'push' } }) }
 function gotoRuns(row: any) { router.push({ name: 'collector-runs', params: { id: row.id } }) }
+
+function statusTagType(status: string): 'success' | 'danger' | 'warning' | 'info' {
+  if (status === 'success') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'stale' || status === 'running') return 'warning'
+  return 'info'
+}
 
 function openSaveAsTemplate(row: any) {
   saveTplCollector.value = row
@@ -106,11 +114,16 @@ onMounted(reload)
     <ResponsiveTable :rows="rows" :columns="columns" :loading="loading" row-key="id">
       <template #site="{ row }">{{ siteName(row.site_id) }}</template>
       <template #schedule="{ row }">
-        <el-tag size="small">{{ row.schedule_type || 'none' }}</el-tag>
-        <span v-if="row.schedule_spec" style="margin-left:6px;">{{ row.schedule_spec }}</span>
+        <el-tag size="small" :type="row.schedule_type === 'push' ? 'warning' : undefined" :effect="row.schedule_type === 'push' ? 'plain' : 'light'">
+          {{ row.schedule_type || 'none' }}
+        </el-tag>
+        <span v-if="row.schedule_type === 'push' && row.stale_timeout" style="margin-left:6px; font-size:12px; color:var(--sg-text-secondary)">
+          stale: {{ row.stale_timeout }}
+        </span>
+        <span v-else-if="row.schedule_type !== 'push' && row.schedule_spec" style="margin-left:6px;">{{ row.schedule_spec }}</span>
       </template>
       <template #status="{ row }">
-        <el-tag :type="row.last_status === 'success' ? 'success' : row.last_status === 'failed' ? 'danger' : 'info'">
+        <el-tag :type="statusTagType(row.last_status)">
           {{ row.last_status || '—' }}
         </el-tag>
       </template>
@@ -118,7 +131,8 @@ onMounted(reload)
         <el-switch :model-value="row.enabled" @click="toggle(row)" />
       </template>
       <template #actions="{ row }">
-        <el-button link type="primary" @click="trigger(row)">Run</el-button>
+        <el-button v-if="row.schedule_type === 'push'" link type="warning" @click="gotoPush(row)">Push</el-button>
+        <el-button v-else link type="primary" @click="trigger(row)">Run</el-button>
         <el-button link @click="gotoEdit(row)">Edit</el-button>
         <el-button link @click="gotoRuns(row)">Runs</el-button>
         <el-button link @click="openSaveAsTemplate(row)">Save as Template</el-button>

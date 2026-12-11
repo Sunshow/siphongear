@@ -79,6 +79,7 @@ func NewRouter(s *Server) *gin.Engine {
 	authed.DELETE("/collectors/:id", s.deleteCollector)
 	authed.POST("/collectors/:id/run", s.runCollector)
 	authed.POST("/collectors/:id/dryrun", s.dryRunCollector)
+	authed.POST("/collectors/:id/push", s.pushCollector)
 	authed.GET("/collectors/:id/runs", s.listRuns)
 	authed.GET("/collectors/:id/datapoints", s.listDataPoints)
 	authed.DELETE("/collectors/:id/sessions", s.clearCollectorSessions)
@@ -120,8 +121,9 @@ func NewRouter(s *Server) *gin.Engine {
 	if s.APIKeyVerifier != nil {
 		pub := r.Group("/api/public")
 		pub.Use(apiKeyMiddleware(s.APIKeyVerifier))
-		pub.GET("/indicators", s.handlePublicIndicators)
-		pub.GET("/indicators/:collector_id/:indicator_key/history", s.handlePublicIndicatorHistory)
+		pub.GET("/indicators", requireAPIKeyScope(apikey.ScopeRead), s.handlePublicIndicators)
+		pub.GET("/indicators/:collector_id/:indicator_key/history", requireAPIKeyScope(apikey.ScopeRead), s.handlePublicIndicatorHistory)
+		pub.POST("/collectors/:id/push", requireAPIKeyScope(apikey.ScopePush), s.handlePublicPush)
 	}
 
 	if s.Static != nil {

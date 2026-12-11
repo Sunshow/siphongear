@@ -24,38 +24,54 @@ import (
 // fans out notifications through configured channels with transition-only
 // firing semantics.
 type Dispatcher struct {
-	db     *gorm.DB
-	cipher *crypto.Cipher
-	bus    *events.Bus
-	logger zerolog.Logger
-	wg     sync.WaitGroup
+	db                 *gorm.DB
+	cipher             *crypto.Cipher
+	bus                *events.Bus
+	logger             zerolog.Logger
+	StaleCheckInterval time.Duration
+	wg                 sync.WaitGroup
 }
 
 func NewDispatcher(db *gorm.DB, cipher *crypto.Cipher, bus *events.Bus) *Dispatcher {
 	return &Dispatcher{
-		db:     db,
-		cipher: cipher,
-		bus:    bus,
-		logger: log.With().Str("component", "notify.dispatcher").Logger(),
+		db:                 db,
+		cipher:             cipher,
+		bus:                bus,
+		logger:             log.With().Str("component", "notify.dispatcher").Logger(),
+		StaleCheckInterval: 30 * time.Second,
 	}
 }
 
-// Start subscribes to the run.completed topic and processes events until ctx
-// is cancelled. Returns immediately; the loop runs in a goroutine.
+// Start subscribes to run.completed / run.failed topics and runs periodic stale
+// checks until ctx is cancelled. Returns immediately; loops run in goroutines.
 func (d *Dispatcher) Start(ctx context.Context) {
-	ch := d.bus.Subscribe("run.completed", 64)
+	completedCh := d.bus.Subscribe("run.completed", 64)
+	failedCh := d.bus.Subscribe("run.failed", 64)
+	interval := d.StaleCheckInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case ev, ok := <-ch:
+			case ev, ok := <-completedCh:
 				if !ok {
 					return
 				}
 				d.handle(ctx, ev)
+			case ev, ok := <-failedCh:
+				if !ok {
+					return
+				}
+				d.handleRunFailed(ctx, ev)
+			case now := <-ticker.C:
+				d.CheckStale(ctx, now)
 			}
 		}
 	}()
@@ -79,7 +95,7 @@ func (d *Dispatcher) handle(ctx context.Context, ev events.Event) {
 	}
 	runID, _ := ev.Payload["run_id"].(uint64)
 	indicators, _ := ev.Payload["indicators"].(map[string]any)
-	if collectorID == 0 || len(indicators) == 0 {
+	if collectorID == 0 {
 		return
 	}
 	status, _ := ev.Payload["status"].(string)
@@ -99,6 +115,12 @@ func (d *Dispatcher) handle(ctx context.Context, ev events.Event) {
 		if err := d.db.WithContext(ctx).First(&site, collector.SiteID).Error; err == nil {
 			siteTags = parseTags(site.Tags)
 		}
+	}
+
+	d.handleCollectorRecovery(ctx, collector, site, runID, time.Now())
+
+	if len(indicators) == 0 {
+		return
 	}
 
 	// Load this collector's indicator definitions keyed by Key and ID.

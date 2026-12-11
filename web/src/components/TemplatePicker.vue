@@ -377,9 +377,10 @@ onMounted(() => {})
             <el-option label="Interval" value="interval" />
             <el-option label="Cron" value="cron" />
             <el-option label="Event" value="event" />
+            <el-option label="Push (External Report)" value="push" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="scheduleType !== 'none'" label="Schedule Spec">
+        <el-form-item v-if="scheduleType !== 'none' && scheduleType !== 'push'" label="Schedule Spec">
           <el-input
             v-model="scheduleSpec"
             :placeholder="scheduleType === 'interval' ? '5m / 30s / 1h' : scheduleType === 'cron' ? '0 */15 * * * *' : 'collector.<id>.completed'"

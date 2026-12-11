@@ -174,6 +174,9 @@ func deleteCollectorData(ctx context.Context, db *gorm.DB, collectorID uint, bat
 	if err := deleteCollectorIndicators(ctx, db, collectorID, batchSize); err != nil {
 		return fmt.Errorf("delete indicators: %w", err)
 	}
+	if err := db.WithContext(ctx).Where("collector_id = ?", collectorID).Delete(&models.CollectorAlertState{}).Error; err != nil {
+		return fmt.Errorf("delete collector alert state: %w", err)
+	}
 	return nil
 }
 

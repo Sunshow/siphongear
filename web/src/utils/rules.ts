@@ -54,6 +54,7 @@ export interface NotifyChannelOption {
 export interface DashboardCard {
   collector_id: number
   collector_name: string
+  schedule_type?: string
   site_id: number
   site_name: string
   site_base_url: string

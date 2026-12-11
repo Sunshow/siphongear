@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import ResponsiveTable, { type RTColumn } from '@/components/ResponsiveTable.vue'
@@ -8,6 +8,8 @@ interface ApiKeyRow {
   id: number
   name: string
   prefix: string
+  scopes: string[]
+  allowed_collector_ids: number[]
   enabled: boolean
   last_used_at: string | null
   notes: string
@@ -15,29 +17,58 @@ interface ApiKeyRow {
   updated_at: string
 }
 
+interface CollectorItem {
+  id: number
+  name: string
+  site_id: number
+}
+
 const rows = ref<ApiKeyRow[]>([])
+const collectors = ref<CollectorItem[]>([])
 const loading = ref(false)
 
 const dialog = ref(false)
-const form = reactive({ id: 0, name: '', enabled: true, notes: '' })
+const form = reactive({
+  id: 0,
+  name: '',
+  enabled: true,
+  scopes: ['read'] as string[],
+  allowed_collector_ids: [] as number[],
+  notes: ''
+})
 
 const plaintextDialog = ref(false)
 const plaintextValue = ref('')
 const plaintextTitle = ref('API Key Created')
 
+const collectorMap = computed(() => {
+  const m: Record<number, string> = {}
+  for (const c of collectors.value) {
+    m[c.id] = c.name || `#${c.id}`
+  }
+  return m
+})
+
 const columns: RTColumn[] = [
   { key: 'id', label: 'ID', width: 70, hideOnMobile: true },
   { key: 'name', label: 'Name', primary: true },
-  { key: 'prefix', label: 'Prefix', slot: 'prefix', width: 180 },
-  { key: 'enabled', label: 'Enabled', slot: 'enabled', width: 110 },
-  { key: 'last_used_at', label: 'Last Used', slot: 'last_used', width: 200 },
-  { key: 'actions', label: 'Actions', slot: 'actions', width: 260 }
+  { key: 'prefix', label: 'Prefix', slot: 'prefix', width: 160 },
+  { key: 'scopes', label: 'Scopes', slot: 'scopes', width: 160 },
+  { key: 'collectors', label: 'Collectors', slot: 'collectors', width: 220 },
+  { key: 'enabled', label: 'Enabled', slot: 'enabled', width: 105 },
+  { key: 'last_used_at', label: 'Last Used', slot: 'last_used', width: 185 },
+  { key: 'actions', label: 'Actions', slot: 'actions', width: 220 }
 ]
 
 async function reload() {
   loading.value = true
   try {
-    rows.value = await api.apiKeys.list()
+    const [keyList, colList] = await Promise.all([
+      api.apiKeys.list(),
+      api.collectors.list().catch(() => collectors.value)
+    ])
+    rows.value = keyList
+    collectors.value = colList
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.error || 'load failed')
   } finally {
@@ -46,12 +77,26 @@ async function reload() {
 }
 
 function openCreate() {
-  Object.assign(form, { id: 0, name: '', enabled: true, notes: '' })
+  Object.assign(form, {
+    id: 0,
+    name: '',
+    enabled: true,
+    scopes: ['read', 'push'],
+    allowed_collector_ids: [],
+    notes: ''
+  })
   dialog.value = true
 }
 
 function openEdit(row: ApiKeyRow) {
-  Object.assign(form, { id: row.id, name: row.name, enabled: row.enabled, notes: row.notes || '' })
+  Object.assign(form, {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled,
+    scopes: row.scopes?.length ? [...row.scopes] : ['read'],
+    allowed_collector_ids: row.allowed_collector_ids ? [...row.allowed_collector_ids] : [],
+    notes: row.notes || ''
+  })
   dialog.value = true
 }
 
@@ -61,14 +106,29 @@ async function save() {
     ElMessage.error('name is required')
     return
   }
+  if (!form.scopes.length) {
+    ElMessage.error('select at least one scope')
+    return
+  }
   try {
     if (form.id) {
-      await api.apiKeys.update(form.id, { name, enabled: form.enabled, notes: form.notes })
+      await api.apiKeys.update(form.id, {
+        name,
+        enabled: form.enabled,
+        scopes: form.scopes,
+        allowed_collector_ids: form.allowed_collector_ids,
+        notes: form.notes
+      })
       ElMessage.success('saved')
       dialog.value = false
       await reload()
     } else {
-      const res = await api.apiKeys.create({ name, notes: form.notes })
+      const res = await api.apiKeys.create({
+        name,
+        scopes: form.scopes,
+        allowed_collector_ids: form.allowed_collector_ids,
+        notes: form.notes
+      })
       dialog.value = false
       await reload()
       showPlaintext(res.plaintext, 'API Key Created')
@@ -146,6 +206,10 @@ function maskedPrefix(p: string): string {
   return `sg_${p}_…`
 }
 
+function collectorLabel(id: number): string {
+  return collectorMap.value[id] ? `#${id} ${collectorMap.value[id]}` : `#${id}`
+}
+
 onMounted(reload)
 </script>
 
@@ -155,7 +219,7 @@ onMounted(reload)
       <div>
         <h2>API Keys</h2>
         <div class="subtitle">
-          Used to authenticate calls to <code>/api/public/*</code> endpoints.
+          Authenticate external tools against <code>/api/public/*</code> for reading indicators or pushing collector data.
         </div>
       </div>
       <div class="page-bar-actions">
@@ -167,6 +231,32 @@ onMounted(reload)
     <ResponsiveTable :rows="rows" :columns="columns" :loading="loading" row-key="id">
       <template #prefix="{ row }">
         <code class="prefix-cell">{{ maskedPrefix(row.prefix) }}</code>
+      </template>
+      <template #scopes="{ row }">
+        <div class="tag-list">
+          <el-tag
+            v-for="sc in (row.scopes?.length ? row.scopes : ['read'])"
+            :key="sc"
+            size="small"
+            :type="sc === 'push' ? 'warning' : 'primary'"
+            effect="plain"
+          >{{ sc }}</el-tag>
+        </div>
+      </template>
+      <template #collectors="{ row }">
+        <div v-if="row.allowed_collector_ids?.length" class="tag-list">
+          <el-tag
+            v-for="cid in row.allowed_collector_ids.slice(0, 3)"
+            :key="cid"
+            size="small"
+            type="info"
+            effect="plain"
+          >{{ collectorLabel(cid) }}</el-tag>
+          <el-tag v-if="row.allowed_collector_ids.length > 3" size="small" type="info" effect="plain">
+            +{{ row.allowed_collector_ids.length - 3 }}
+          </el-tag>
+        </div>
+        <span v-else class="muted">All collectors</span>
       </template>
       <template #enabled="{ row }">
         <el-tag size="small" :type="row.enabled ? 'success' : 'info'" effect="plain">
@@ -183,10 +273,34 @@ onMounted(reload)
       </template>
     </ResponsiveTable>
 
-    <el-dialog v-model="dialog" :title="form.id ? 'Edit API Key' : 'New API Key'" width="480px">
-      <el-form label-width="100px">
-        <el-form-item label="Name">
-          <el-input v-model="form.name" placeholder="e.g. monitoring-prod" />
+    <el-dialog v-model="dialog" :title="form.id ? 'Edit API Key' : 'New API Key'" width="540px">
+      <el-form label-width="140px">
+        <el-form-item label="Name" required>
+          <el-input v-model="form.name" placeholder="e.g. cf-push-agent" />
+        </el-form-item>
+        <el-form-item label="Permissions" required>
+          <el-checkbox-group v-model="form.scopes">
+            <el-checkbox value="read" label="read">Read Indicators</el-checkbox>
+            <el-checkbox value="push" label="push">Push Data</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item label="Allowed Collectors">
+          <el-select
+            v-model="form.allowed_collector_ids"
+            multiple
+            filterable
+            clearable
+            style="width: 100%"
+            placeholder="All collectors (unrestricted)"
+          >
+            <el-option
+              v-for="c in collectors"
+              :key="c.id"
+              :label="`#${c.id} · ${c.name}`"
+              :value="c.id"
+            />
+          </el-select>
+          <div class="field-hint">Leave empty to allow access to all collectors within the selected permissions.</div>
         </el-form-item>
         <el-form-item v-if="form.id" label="Enabled">
           <el-switch v-model="form.enabled" />
@@ -247,6 +361,17 @@ onMounted(reload)
   border-radius: 4px;
   font-size: 12px;
   color: var(--sg-text-primary);
+}
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.field-hint {
+  font-size: 12px;
+  color: var(--sg-text-muted);
+  line-height: 1.4;
+  margin-top: 4px;
 }
 .muted {
   color: var(--sg-text-muted);

@@ -3,6 +3,8 @@ package apikey
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +13,11 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunshow/siphongear/internal/store/models"
+)
+
+const (
+	ScopeRead = "read"
+	ScopePush = "push"
 )
 
 const (
@@ -142,4 +149,142 @@ func (v *Verifier) touch(id uint) {
 			Where("id = ?", id).
 			Update("last_used_at", now).Error
 	}()
+}
+
+func isKnownScope(s string) bool {
+	return s == ScopeRead || s == ScopePush
+}
+
+// ParseScopes splits the persisted CSV scopes; an empty string defaults to
+// ["read"] so legacy API keys remain read-only.
+func ParseScopes(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{ScopeRead}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		s := strings.ToLower(strings.TrimSpace(p))
+		if !isKnownScope(s) {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return []string{ScopeRead}
+	}
+	return out
+}
+
+// ValidateAndFormatScopes validates user-supplied scopes and returns the
+// canonical CSV string. An empty slice defaults to "read".
+func ValidateAndFormatScopes(scopes []string) (string, error) {
+	if len(scopes) == 0 {
+		return ScopeRead, nil
+	}
+	out := make([]string, 0, len(scopes))
+	seen := make(map[string]struct{}, len(scopes))
+	for _, raw := range scopes {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		if !isKnownScope(s) {
+			return "", fmt.Errorf("unknown scope %q (want read or push)", raw)
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return "", errors.New("at least one scope is required")
+	}
+	return strings.Join(out, ","), nil
+}
+
+// HasScope reports whether the API key grants the requested scope.
+func HasScope(key *models.APIKey, want string) bool {
+	if key == nil {
+		return false
+	}
+	for _, s := range ParseScopes(key.Scopes) {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseCollectorIDs parses a CSV list of collector IDs. Empty means unrestricted.
+func ParseCollectorIDs(raw string) []uint {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []uint{}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]uint, 0, len(parts))
+	seen := make(map[uint]struct{}, len(parts))
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(t, 10, 64)
+		if err != nil || n == 0 {
+			continue
+		}
+		id := uint(n)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// FormatCollectorIDs formats collector IDs into a deduplicated CSV string.
+func FormatCollectorIDs(ids []uint) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(ids))
+	seen := make(map[uint]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		parts = append(parts, strconv.FormatUint(uint64(id), 10))
+	}
+	return strings.Join(parts, ",")
+}
+
+// AllowsCollector reports whether the API key may access the given collector.
+// An empty AllowedCollectorIDs grants access to all collectors.
+func AllowsCollector(key *models.APIKey, collectorID uint) bool {
+	if key == nil || collectorID == 0 {
+		return false
+	}
+	allowed := ParseCollectorIDs(key.AllowedCollectorIDs)
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, id := range allowed {
+		if id == collectorID {
+			return true
+		}
+	}
+	return false
 }

@@ -57,6 +57,18 @@ export const api = {
     remove(id: number) { return http.delete(`/collectors/${id}`).then(r => r.data) },
     run(id: number, params: any = {}) { return http.post(`/collectors/${id}/run`, { params }).then(r => r.data) },
     dryrun(id: number, params: any = {}) { return http.post(`/collectors/${id}/dryrun`, { params }).then(r => r.data) },
+    push(
+      id: number,
+      body: any,
+      opts: { dry_run?: boolean; raw?: boolean; contentType?: string } = {}
+    ) {
+      const params: Record<string, any> = {}
+      if (opts.dry_run) params.dry_run = 1
+      if (opts.raw) params.raw = 1
+      const headers: Record<string, string> = {}
+      if (opts.contentType) headers['Content-Type'] = opts.contentType
+      return http.post(`/collectors/${id}/push`, body, { params, headers }).then(r => r.data)
+    },
     runs(id: number, limit = 50) { return http.get(`/collectors/${id}/runs`, { params: { limit } }).then(r => r.data) },
     history(id: number, params: { limit?: number; offset?: number; from?: string; to?: string; indicator_id?: number } = {}) {
       return http.get(`/collectors/${id}/runs`, { params }).then(r => ({
@@ -114,8 +126,10 @@ export const api = {
 
   apiKeys: {
     list() { return http.get('/api-keys').then(r => r.data) },
-    create(b: { name: string; notes?: string }) { return http.post('/api-keys', b).then(r => r.data) },
-    update(id: number, b: { name: string; enabled: boolean; notes?: string }) {
+    create(b: { name: string; scopes?: string[]; allowed_collector_ids?: number[]; notes?: string }) {
+      return http.post('/api-keys', b).then(r => r.data)
+    },
+    update(id: number, b: { name: string; enabled: boolean; scopes?: string[]; allowed_collector_ids?: number[]; notes?: string }) {
       return http.put(`/api-keys/${id}`, b).then(r => r.data)
     },
     remove(id: number) { return http.delete(`/api-keys/${id}`).then(r => r.data) },

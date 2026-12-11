@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunshow/siphongear/internal/auth"
+	"github.com/sunshow/siphongear/internal/notify"
 	"github.com/sunshow/siphongear/internal/pipeline"
 	"github.com/sunshow/siphongear/internal/rules"
 	"github.com/sunshow/siphongear/internal/store/models"
@@ -313,7 +314,10 @@ func (s *Server) createCollector(c *gin.Context) {
 		return
 	}
 	row.ID = 0
-	if err := validatePipelineJSON(row.PipelineJSON); err != nil {
+	row.LastRunAt = nil
+	row.LastSuccessAt = nil
+	row.LastStatus = ""
+	if err := normalizeAndValidateCollector(&row); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -321,7 +325,9 @@ func (s *Server) createCollector(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	_ = s.Scheduler.Reload()
+	if s.Scheduler != nil {
+		_ = s.Scheduler.Reload()
+	}
 	c.JSON(200, row)
 }
 
@@ -345,17 +351,31 @@ func (s *Server) updateCollector(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	if err := validatePipelineJSON(in.PipelineJSON); err != nil {
+	if err := normalizeAndValidateCollector(&in); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 	in.ID = row.ID
 	in.CreatedAt = row.CreatedAt
+	in.LastRunAt = row.LastRunAt
+	in.LastSuccessAt = row.LastSuccessAt
+	in.LastStatus = row.LastStatus
+	if row.LastStatus == "stale" && (!in.Enabled || in.StaleTimeout == "") {
+		if row.LastSuccessAt != nil {
+			in.LastStatus = "success"
+		} else {
+			in.LastStatus = ""
+		}
+		_ = s.DB.Where("collector_id = ? AND kind = ?", row.ID, notify.AlertKindStale).
+			Delete(&models.CollectorAlertState{}).Error
+	}
 	if err := s.DB.Save(&in).Error; err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	_ = s.Scheduler.Reload()
+	if s.Scheduler != nil {
+		_ = s.Scheduler.Reload()
+	}
 	c.JSON(200, in)
 }
 
@@ -410,12 +430,49 @@ func validatePipelineJSON(s string) error {
 	return def.Validate()
 }
 
+func normalizeAndValidateCollector(row *models.Collector) error {
+	if err := validatePipelineJSON(row.PipelineJSON); err != nil {
+		return err
+	}
+	row.ScheduleType = strings.TrimSpace(row.ScheduleType)
+	switch row.ScheduleType {
+	case "", "none", "interval", "cron", "event", "push":
+	default:
+		return errors.New("invalid schedule_type: " + row.ScheduleType)
+	}
+	row.StaleTimeout = strings.TrimSpace(row.StaleTimeout)
+	if row.StaleTimeout != "" {
+		d, err := time.ParseDuration(row.StaleTimeout)
+		if err != nil {
+			return errors.New("invalid stale_timeout (use duration like 30m, 2h): " + err.Error())
+		}
+		if d < time.Second {
+			return errors.New("stale_timeout must be at least 1s")
+		}
+	}
+	row.NotifyChannelIDs = notify.FormatChannelIDs(notify.ParseChannelIDs(row.NotifyChannelIDs))
+	return nil
+}
+
 type runReq struct {
 	Params map[string]any `json:"params"`
 }
 
 func (s *Server) runCollector(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var col models.Collector
+	if err := s.DB.WithContext(c.Request.Context()).First(&col, uint(id)).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	if col.ScheduleType == "push" && !collectorHasEnabledSteps(col) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "push collector has no pipeline steps; submit data via /push endpoint"})
+		return
+	}
 	var req runReq
 	_ = c.ShouldBindJSON(&req)
 	res, err := s.Runner.Trigger(c.Request.Context(), uint(id), "manual", req.Params, false)
@@ -547,6 +604,7 @@ func (s *Server) deleteIndicator(c *gin.Context) {
 type dashboardCard struct {
 	CollectorID   uint         `json:"collector_id"`
 	CollectorName string       `json:"collector_name"`
+	ScheduleType  string       `json:"schedule_type"`
 	SiteID        uint         `json:"site_id"`
 	SiteName      string       `json:"site_name"`
 	SiteBaseURL   string       `json:"site_base_url"`
@@ -637,16 +695,22 @@ func (s *Server) buildDashboardCards(filter dashboardFilter) ([]dashboardCard, e
 		return []dashboardCard{}, nil
 	}
 	type collInfo struct {
-		Name       string
-		SiteID     uint
-		LastStatus string
+		Name         string
+		SiteID       uint
+		ScheduleType string
+		LastStatus   string
 	}
 	collectorMap := map[uint]collInfo{}
 	{
 		var cs []models.Collector
 		_ = s.DB.Find(&cs).Error
 		for _, x := range cs {
-			collectorMap[x.ID] = collInfo{Name: x.Name, SiteID: x.SiteID, LastStatus: x.LastStatus}
+			collectorMap[x.ID] = collInfo{
+				Name:         x.Name,
+				SiteID:       x.SiteID,
+				ScheduleType: x.ScheduleType,
+				LastStatus:   x.LastStatus,
+			}
 		}
 	}
 	type siteInfo struct {
@@ -733,6 +797,7 @@ func (s *Server) buildDashboardCards(filter dashboardFilter) ([]dashboardCard, e
 		card := dashboardCard{
 			CollectorID:   ind.CollectorID,
 			CollectorName: ci.Name,
+			ScheduleType:  ci.ScheduleType,
 			SiteID:        ci.SiteID,
 			SiteName:      si.Name,
 			SiteBaseURL:   si.BaseURL,

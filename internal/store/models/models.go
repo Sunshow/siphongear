@@ -37,20 +37,23 @@ type Credential struct {
 }
 
 type Collector struct {
-	ID           uint           `gorm:"primaryKey" json:"id"`
-	SiteID       uint           `gorm:"index" json:"site_id"`
-	Name         string         `gorm:"size:128;index" json:"name"`
-	Description  string         `gorm:"type:text" json:"description"`
-	PipelineJSON string         `gorm:"type:text" json:"pipeline_json"`
-	ScheduleType string         `gorm:"size:16" json:"schedule_type"` // none|interval|cron|event
-	ScheduleSpec string         `gorm:"size:128" json:"schedule_spec"`
-	Enabled      bool           `gorm:"index" json:"enabled"`
-	Timeout      int            `json:"timeout"`
-	LastRunAt    *time.Time     `json:"last_run_at"`
-	LastStatus   string         `gorm:"size:16" json:"last_status"`
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
-	DeletedAt    gorm.DeletedAt `gorm:"index" json:"-"`
+	ID               uint           `gorm:"primaryKey" json:"id"`
+	SiteID           uint           `gorm:"index" json:"site_id"`
+	Name             string         `gorm:"size:128;index" json:"name"`
+	Description      string         `gorm:"type:text" json:"description"`
+	PipelineJSON     string         `gorm:"type:text" json:"pipeline_json"`
+	ScheduleType     string         `gorm:"size:16" json:"schedule_type"` // none|interval|cron|event|push
+	ScheduleSpec     string         `gorm:"size:128" json:"schedule_spec"`
+	StaleTimeout     string         `gorm:"size:32" json:"stale_timeout"`
+	NotifyChannelIDs string         `gorm:"size:255" json:"notify_channel_ids"`
+	Enabled          bool           `gorm:"index" json:"enabled"`
+	Timeout          int            `json:"timeout"`
+	LastRunAt        *time.Time     `json:"last_run_at"`
+	LastSuccessAt    *time.Time     `json:"last_success_at"`
+	LastStatus       string         `gorm:"size:16" json:"last_status"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type Indicator struct {
@@ -182,15 +185,25 @@ type RuleNotificationState struct {
 	LastEventAt time.Time `json:"last_event_at"`
 }
 
+type CollectorAlertState struct {
+	CollectorID uint      `gorm:"primaryKey" json:"collector_id"`
+	Alerted     bool      `json:"alerted"`
+	Kind        string    `gorm:"size:32" json:"kind"` // stale|failed
+	Message     string    `gorm:"type:text" json:"message"`
+	LastEventAt time.Time `json:"last_event_at"`
+}
+
 type APIKey struct {
-	ID         uint           `gorm:"primaryKey" json:"id"`
-	Name       string         `gorm:"size:128;index" json:"name"`
-	Prefix     string         `gorm:"uniqueIndex;size:16" json:"prefix"`
-	SecretHash string         `gorm:"size:255" json:"-"`
-	Enabled    bool           `gorm:"index" json:"enabled"`
-	LastUsedAt *time.Time     `json:"last_used_at"`
-	Notes      string         `gorm:"type:text" json:"notes"`
-	CreatedAt  time.Time      `json:"created_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
-	DeletedAt  gorm.DeletedAt `gorm:"index" json:"-"`
+	ID                  uint           `gorm:"primaryKey" json:"id"`
+	Name                string         `gorm:"size:128;index" json:"name"`
+	Prefix              string         `gorm:"uniqueIndex;size:16" json:"prefix"`
+	SecretHash          string         `gorm:"size:255" json:"-"`
+	Scopes              string         `gorm:"size:128" json:"scopes"`
+	AllowedCollectorIDs string         `gorm:"size:512" json:"allowed_collector_ids"`
+	Enabled             bool           `gorm:"index" json:"enabled"`
+	LastUsedAt          *time.Time     `json:"last_used_at"`
+	Notes               string         `gorm:"type:text" json:"notes"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+	DeletedAt           gorm.DeletedAt `gorm:"index" json:"-"`
 }
